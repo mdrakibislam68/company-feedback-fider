@@ -104,9 +104,13 @@ func getNotificationByID(ctx context.Context, q *query.GetNotificationByID) erro
 func getActiveNotifications(ctx context.Context, q *query.GetActiveNotifications) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
 		err := trx.Select(&q.Result, `
-			SELECT n.id, n.title, n.link, n.read, n.created_at, n.author_id, u.avatar_type, u.avatar_bkey, u.name
+			SELECT n.id, n.title, n.link, n.read, n.created_at,
+				CASE WHEN n.is_anonymous THEN 0 ELSE n.author_id END AS author_id,
+				CASE WHEN n.is_anonymous THEN 1 ELSE COALESCE(u.avatar_type, 1) END AS avatar_type,
+				CASE WHEN n.is_anonymous THEN '' ELSE COALESCE(u.avatar_bkey, '') END AS avatar_bkey,
+				CASE WHEN n.is_anonymous THEN 'Anonymous' ELSE COALESCE(u.name, '') END AS name
 			FROM notifications n
-			LEFT JOIN users u ON u.id = n.author_id
+			LEFT JOIN users u ON u.id = n.author_id AND n.is_anonymous = false
 			WHERE n.tenant_id = $1 AND n.user_id = $2
 			AND (n.read = false OR n.updated_at > CURRENT_DATE - INTERVAL '30 days')
 			ORDER BY n.updated_at DESC 
@@ -127,8 +131,13 @@ func getActiveNotifications(ctx context.Context, q *query.GetActiveNotifications
 func addNewNotification(ctx context.Context, c *cmd.AddNewNotification) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
 		c.Result = nil
-		if user.ID == c.User.ID {
+		if user != nil && user.ID == c.User.ID {
 			return nil
+		}
+
+		actor, err := resolveActor(trx, tenant, user)
+		if err != nil {
+			return err
 		}
 
 		now := time.Now()
@@ -138,11 +147,11 @@ func addNewNotification(ctx context.Context, c *cmd.AddNewNotification) error {
 			CreatedAt: now,
 			Read:      false,
 		}
-		err := trx.Get(&notification.ID, `
-			INSERT INTO notifications (tenant_id, user_id, title, link, read, post_id, author_id, created_at, updated_at) 
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+		err = trx.Get(&notification.ID, `
+			INSERT INTO notifications (tenant_id, user_id, title, link, read, post_id, author_id, is_anonymous, created_at, updated_at) 
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
 			RETURNING id
-		`, tenant.ID, c.User.ID, c.Title, c.Link, false, c.PostID, user.ID, now)
+		`, tenant.ID, c.User.ID, c.Title, c.Link, false, c.PostID, actor.ID, c.IsAnonymous || user == nil, now)
 		if err != nil {
 			return errors.Wrap(err, "failed to insert notification")
 		}

@@ -9,7 +9,7 @@ import { FilterState } from "./PostsContainer"
 
 import "./PostFilter.scss"
 
-type FilterType = "tag" | "status" | "myVotes" | "noTags" | "myPosts"
+type FilterType = "tag" | "status" | "myVotes" | "noTags" | "myPosts" | "privateOnly"
 
 interface OptionItem {
   value: string | boolean
@@ -47,11 +47,14 @@ const FilterStateToFilterItems = (filterState: FilterState): FilterItem[] => {
   if (filterState.myPosts) {
     filterItems.push({ type: "myPosts", value: true })
   }
+  if (filterState.privateOnly) {
+    filterItems.push({ type: "privateOnly", value: true })
+  }
   return filterItems
 }
 
 const FilterItemsToFilterState = (filterItems: FilterItem[]): FilterState => {
-  const filterState: FilterState = { tags: [], statuses: [], myVotes: false, noTags: false, myPosts: false }
+  const filterState: FilterState = { tags: [], statuses: [], myVotes: false, noTags: false, myPosts: false, privateOnly: false }
   filterItems.forEach((i) => {
     if (i.type === "tag") {
       filterState.tags.push(i.value as string)
@@ -63,6 +66,8 @@ const FilterItemsToFilterState = (filterItems: FilterItem[]): FilterState => {
       filterState.noTags = true
     } else if (i.type === "myPosts") {
       filterState.myPosts = true
+    } else if (i.type === "privateOnly") {
+      filterState.privateOnly = true
     }
   })
   return filterState
@@ -99,6 +104,7 @@ export const PostFilter = (props: PostFilterProps) => {
   if (fider.session.isAuthenticated) {
     options.push({ value: true, label: i18n._({ id: "home.postfilter.option.myvotes", message: "My Votes" }), type: "myVotes" })
     options.push({ value: true, label: i18n._({ id: "home.postfilter.option.myposts", message: "My Posts" }), type: "myPosts" })
+    options.push({ value: true, label: i18n._({ id: "home.postfilter.option.private", message: "Private Posts" }), type: "privateOnly" })
   }
 
   PostStatus.All.filter((s) => s.filterable && props.countPerStatus[s.value]).forEach((s) => {
@@ -187,7 +193,7 @@ export const PostFilter = (props: PostFilterProps) => {
           placeholder={i18n._({ id: "home.filter.search.label", message: "Search in filters..." })}
         />
 
-        <FilterGroupSection title={i18n._({ id: "home.postfilter.label.myactivity", message: "My activity" })} type={["myVotes", "myPosts"]} />
+        <FilterGroupSection title={i18n._({ id: "home.postfilter.label.myactivity", message: "My activity" })} type={["myVotes", "myPosts", "privateOnly"]} />
 
         <FilterGroupSection title={i18n._({ id: "home.postfilter.label.status", message: "Status" })} type={["status"]} />
 

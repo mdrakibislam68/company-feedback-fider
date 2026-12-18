@@ -15,6 +15,9 @@ export interface Post {
   commentsCount: number
   tags: string[]
   isApproved: boolean
+  isPrivate?: boolean
+  isAnonymous?: boolean
+  isMine?: boolean
 }
 
 export class PostStatus {
@@ -75,6 +78,9 @@ export interface Comment {
   editedAt?: string
   editedBy?: User
   isApproved: boolean
+  isInternal?: boolean
+  isAnonymous?: boolean
+  isMine?: boolean
 }
 
 export interface Tag {

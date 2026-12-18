@@ -5,9 +5,11 @@ import (
 )
 
 type AddNewComment struct {
-	Post     *entity.Post
-	ParentID *int
-	Content  string
+	Post        *entity.Post
+	ParentID    *int
+	Content     string
+	IsInternal  bool
+	IsAnonymous bool
 
 	Result *entity.Comment
 }

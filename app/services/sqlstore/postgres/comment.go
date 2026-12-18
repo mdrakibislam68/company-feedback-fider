@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/getfider/fider/app"
 	"github.com/getfider/fider/app/models/cmd"
 	"github.com/getfider/fider/app/models/entity"
 	"github.com/getfider/fider/app/models/query"
@@ -15,24 +16,40 @@ import (
 
 func addNewComment(ctx context.Context, c *cmd.AddNewComment) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
-		isApproved := !tenant.IsModerationEnabled || !user.RequiresModeration()
+		actor, err := resolveActor(trx, tenant, user)
+		if err != nil {
+			return err
+		}
+		isGuest := user == nil
+		isAnonymous := c.IsAnonymous || isGuest
+		isInternal := !isGuest && c.IsInternal
+		isApproved := !tenant.IsModerationEnabled || (!isGuest && !actor.RequiresModeration()) || isInternal
 		var id int
 		if err := trx.Get(&id, `
-			INSERT INTO comments (tenant_id, post_id, parent_id, content, user_id, created_at, is_approved, approved_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN NOW() END)
+			INSERT INTO comments (tenant_id, post_id, parent_id, content, user_id, created_at, is_approved, approved_at, is_internal, is_anonymous)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN NOW() END, $8, $9)
 			RETURNING id
-		`, tenant.ID, c.Post.ID, c.ParentID, c.Content, user.ID, time.Now(), isApproved); err != nil {
+		`, tenant.ID, c.Post.ID, c.ParentID, c.Content, actor.ID, time.Now(), isApproved, isInternal, isAnonymous); err != nil {
 			return errors.Wrap(err, "failed add new comment")
 		}
 
-		// Commenting follows the post, unless the user has unfollowed it before
-		if err := internalAddSubscriber(trx, c.Post, tenant, user, false); err != nil {
-			return err
+		// Commenting follows the post for authenticated users, unless the user has unfollowed it before
+		if !isGuest {
+			if err := internalAddSubscriber(trx, c.Post, tenant, actor, false); err != nil {
+				return err
+			}
 		}
 
+		readCtx := ctx
+		if isGuest {
+			readCtx = context.WithValue(ctx, app.UserCtxKey, actor)
+		}
 		q := &query.GetCommentByID{CommentID: id}
-		if err := getCommentByID(ctx, q); err != nil {
+		if err := getCommentByID(readCtx, q); err != nil {
 			return err
+		}
+		if isGuest && q.Result != nil {
+			q.Result.IsMine = false
 		}
 		c.Result = q.Result
 
@@ -108,6 +125,8 @@ func getCommentByID(ctx context.Context, q *query.GetCommentByID) error {
 							c.created_at, 
 							c.edited_at, 
 							c.is_approved,
+							c.is_internal,
+							c.is_anonymous,
 							u.id AS user_id, 
 							u.name AS user_name,
 							u.email AS user_email,
@@ -132,7 +151,7 @@ func getCommentByID(ctx context.Context, q *query.GetCommentByID) error {
 			WHERE c.id = $1
 			AND c.tenant_id = $2
 			AND c.deleted_at IS NULL
-			AND ($3 = 0 OR c.post_id = $3)%s`, buildApprovalFilter(user))
+			AND ($3 = 0 OR c.post_id = $3)%s`, buildCommentVisibilityFilter(user))
 
 		comment := dbEntities.Comment{}
 		err := trx.Get(&comment,
@@ -147,16 +166,16 @@ func getCommentByID(ctx context.Context, q *query.GetCommentByID) error {
 	})
 }
 
-func buildApprovalFilter(user *entity.User) string {
+func buildCommentVisibilityFilter(user *entity.User) string {
 	if user != nil && user.IsCollaborator() {
-		// Admins and collaborators can see all comments
+		// Admins and collaborators can see all comments including internal notes and unapproved comments
 		return ""
 	} else if user != nil {
-		// Regular users can see approved comments + their own unapproved comments
-		return fmt.Sprintf(" AND (c.is_approved = true OR c.user_id = %d)", user.ID)
+		// Regular users can only see non-internal comments that are approved or their own
+		return fmt.Sprintf(" AND c.is_internal = false AND (c.is_approved = true OR c.user_id = %d)", user.ID)
 	} else {
-		// Anonymous users can only see approved comments
-		return " AND c.is_approved = true"
+		// Guests can only see non-internal, approved comments
+		return " AND c.is_internal = false AND c.is_approved = true"
 	}
 }
 
@@ -170,8 +189,8 @@ func getCommentsByPost(ctx context.Context, q *query.GetCommentsByPost) error {
 			userId = user.ID
 		}
 
-		// Build approval filter based on user permissions
-		approvalFilter := buildApprovalFilter(user)
+		// Build visibility filter based on user permissions
+		visibilityFilter := buildCommentVisibilityFilter(user)
 
 		query := fmt.Sprintf(`
 			WITH agg_attachments AS ( 
@@ -214,6 +233,8 @@ func getCommentsByPost(ctx context.Context, q *query.GetCommentsByPost) error {
 					c.created_at, 
 					c.edited_at, 
 					c.is_approved,
+					c.is_internal,
+					c.is_anonymous,
 					u.id AS user_id, 
 					u.name AS user_name,
 					u.email AS user_email,
@@ -247,7 +268,7 @@ func getCommentsByPost(ctx context.Context, q *query.GetCommentsByPost) error {
 			WHERE p.id = $1
 			AND p.tenant_id = $2
 			AND c.deleted_at IS NULL%s
-			ORDER BY c.created_at DESC`, approvalFilter)
+			ORDER BY c.created_at DESC`, visibilityFilter)
 
 		err := trx.Select(&comments, query, q.Post.ID, tenant.ID, userId)
 		if err != nil {

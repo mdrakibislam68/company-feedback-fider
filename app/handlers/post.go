@@ -18,9 +18,10 @@ func Index() web.HandlerFunc {
 		c.SetCanonicalURL("")
 
 		searchPosts := &query.SearchPosts{
-			Query: c.QueryParam("query"),
-			View:  c.QueryParam("view"),
-			Tags:  c.QueryParamAsArray("tags"),
+			Query:            c.QueryParam("query"),
+			View:             c.QueryParam("view"),
+			Tags:             c.QueryParamAsArray("tags"),
+			VisibilityFilter: c.QueryParam("visibility"),
 		}
 
 		searchPosts.SetLimitFromString(c.QueryParam("limit"), false)

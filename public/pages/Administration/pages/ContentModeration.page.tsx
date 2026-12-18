@@ -24,6 +24,8 @@ interface ModerationItem {
   user: User
   createdAt: string
   postTitle?: string
+  isPrivate?: boolean
+  isAnonymous?: boolean
 }
 
 interface ContentModerationPageState {
@@ -183,8 +185,20 @@ const ContentModerationPage = () => {
             <HStack spacing={4} align="start">
               <Avatar user={item.user} size="large" />
               <VStack spacing={1} className="flex-grow c-moderation-item__user-info">
-                <div className="text-semibold c-moderation-item__user-name">{item.user.name}</div>
-                <div className="c-moderation-item__user-email">&lt;{item.user.email}&gt;</div>
+                <HStack spacing={2} align="center">
+                  <div className="text-semibold c-moderation-item__user-name">{item.user.name}</div>
+                  {item.isPrivate && (
+                    <span className="text-xs bg-blue-100 text-blue-800 px-2 py-0.5 rounded">
+                      <Trans id="post.private">private</Trans>
+                    </span>
+                  )}
+                  {item.isAnonymous && (
+                    <span className="text-xs bg-gray-200 text-gray-700 px-2 py-0.5 rounded">
+                      <Trans id="post.anonymous">anonymous</Trans>
+                    </span>
+                  )}
+                </HStack>
+                {item.user.email && <div className="c-moderation-item__user-email">&lt;{item.user.email}&gt;</div>}
                 {blocked && <span className="text-red-700">{blocked}</span>}
               </VStack>
             </HStack>
@@ -213,8 +227,8 @@ const ContentModerationPage = () => {
                   <Trans id="action.delete">Delete</Trans>
                 </span>
               </Button>
-              {/* Trusting and blocking users is admin-only */}
-              {fider.session.user.isAdministrator && (
+              {/* Trusting and blocking users is admin-only and disabled for anonymous submissions to protect anonymity */}
+              {fider.session.user.isAdministrator && !item.isAnonymous && (
                 <>
                   <Button
                     size="small"

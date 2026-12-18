@@ -22,9 +22,9 @@ type recipients struct {
 // recipientRules describes one comment or post being notified about
 type recipientRules struct {
 	authorID int
-	// replyTo is the author of the comment being replied to, if any
-	replyTo  *entity.User
-	mentions []string
+	// replyToID is the real user ID of the author of the comment being replied to, if any
+	replyToID int
+	mentions  []string
 	// alreadyNotified have had a reply or mention notification for this content before
 	alreadyNotified []*entity.MentionNotification
 	// general is the new comment/new post event, or nil when only mentions apply (edits)
@@ -44,16 +44,16 @@ func pickRecipients(ctx context.Context, post *entity.Post, channel enum.Notific
 		done[n.UserID] = true
 	}
 
-	if r.replyTo != nil || len(r.mentions) > 0 {
+	if r.replyToID > 0 || len(r.mentions) > 0 {
 		users, err := getSubscribers(ctx, post, channel, enum.NotificationEventMention, r.aud)
 		if err != nil {
 			return result, err
 		}
 
-		if r.replyTo != nil && !done[r.replyTo.ID] {
-			if i := slices.IndexFunc(users, func(u *entity.User) bool { return u.ID == r.replyTo.ID }); i >= 0 {
+		if r.replyToID > 0 && !done[r.replyToID] {
+			if i := slices.IndexFunc(users, func(u *entity.User) bool { return u.ID == r.replyToID }); i >= 0 {
 				result.reply = append(result.reply, users[i])
-				done[r.replyTo.ID] = true
+				done[r.replyToID] = true
 			}
 		}
 
@@ -82,9 +82,9 @@ func pickRecipients(ctx context.Context, post *entity.Post, channel enum.Notific
 	return result, nil
 }
 
-func addWebNotifications(ctx context.Context, users []*entity.User, title, link string, postID int) error {
+func addWebNotifications(ctx context.Context, users []*entity.User, title, link string, postID int, isAnonymous bool) error {
 	for _, u := range users {
-		if err := bus.Dispatch(ctx, &cmd.AddNewNotification{User: u, Title: title, Link: link, PostID: postID}); err != nil {
+		if err := bus.Dispatch(ctx, &cmd.AddNewNotification{User: u, Title: title, Link: link, PostID: postID, IsAnonymous: isAnonymous}); err != nil {
 			return err
 		}
 	}

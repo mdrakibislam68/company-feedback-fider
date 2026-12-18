@@ -11,13 +11,15 @@ import (
 
 // awaitingApproval is a post or comment waiting for moderation
 type awaitingApproval struct {
-	post     *entity.Post
-	author   *entity.User
-	content  string // markdown shown in the email
-	title    string // web notification title
-	link     string
-	emailKey string // email intro line
-	template string
+	post        *entity.Post
+	author      *entity.User
+	authorID    int
+	isAnonymous bool
+	content     string // markdown shown in the email
+	title       string // web notification title
+	link        string
+	emailKey    string // email intro line
+	template    string
 }
 
 // notifyAwaitingApproval tells staff that can moderate about pending content, instead of the usual notifications.
@@ -25,13 +27,13 @@ type awaitingApproval struct {
 func notifyAwaitingApproval(name string, describeContent func() awaitingApproval) worker.Task {
 	return describe(name, func(c *worker.Context) error {
 		a := describeContent()
-		rules := recipientRules{authorID: a.author.ID, general: &enum.NotificationEventAwaitingApproval, aud: staffOnly}
+		rules := recipientRules{authorID: a.authorID, general: &enum.NotificationEventAwaitingApproval, aud: staffOnly}
 
 		onWeb, err := pickRecipients(c, a.post, enum.NotificationChannelWeb, rules)
 		if err != nil {
 			return c.Failure(err)
 		}
-		if err := addWebNotifications(c, onWeb.general, a.title, a.link, a.post.ID); err != nil {
+		if err := addWebNotifications(c, onWeb.general, a.title, a.link, a.post.ID, a.isAnonymous); err != nil {
 			return c.Failure(err)
 		}
 
@@ -46,25 +48,31 @@ func notifyAwaitingApproval(name string, describeContent func() awaitingApproval
 }
 
 func postAwaitingApproval(post *entity.Post) awaitingApproval {
+	author := displayAuthor(post.User, post.IsAnonymous)
 	return awaitingApproval{
-		post:     post,
-		author:   post.User,
-		content:  entity.CommentString(post.Description).SanitizeMentions(),
-		title:    fmt.Sprintf("**%s** created a new post for approval: **%s**", markdown.Escape(post.User.Name), markdown.Escape(post.Title)),
-		link:     fmt.Sprintf("/posts/%d/%s", post.Number, post.Slug),
-		emailKey: "email.new_post_approval.text",
-		template: "new_post",
+		post:        post,
+		author:      author,
+		authorID:    post.EffectiveAuthorID(),
+		isAnonymous: post.IsAnonymous,
+		content:     entity.CommentString(post.Description).SanitizeMentions(),
+		title:       fmt.Sprintf("**%s** created a new post for approval: **%s**", markdown.Escape(author.Name), markdown.Escape(post.Title)),
+		link:        fmt.Sprintf("/posts/%d/%s", post.Number, post.Slug),
+		emailKey:    "email.new_post_approval.text",
+		template:    "new_post",
 	}
 }
 
 func commentAwaitingApproval(comment *entity.Comment, post *entity.Post) awaitingApproval {
+	author := displayAuthor(comment.User, comment.IsAnonymous)
 	return awaitingApproval{
-		post:     post,
-		author:   comment.User,
-		content:  entity.CommentString(comment.Content).SanitizeMentions(),
-		title:    fmt.Sprintf("**%s** left a comment that needs approval on **%s**", markdown.Escape(comment.User.Name), markdown.Escape(post.Title)),
-		link:     fmt.Sprintf("/posts/%d/%s#comment-%d", post.Number, post.Slug, comment.ID),
-		emailKey: "email.new_comment_approval.text",
-		template: "new_comment",
+		post:        post,
+		author:      author,
+		authorID:    comment.EffectiveAuthorID(),
+		isAnonymous: comment.IsAnonymous,
+		content:     entity.CommentString(comment.Content).SanitizeMentions(),
+		title:       fmt.Sprintf("**%s** left a comment that needs approval on **%s**", markdown.Escape(author.Name), markdown.Escape(post.Title)),
+		link:        fmt.Sprintf("/posts/%d/%s#comment-%d", post.Number, post.Slug, comment.ID),
+		emailKey:    "email.new_comment_approval.text",
+		template:    "new_comment",
 	}
 }

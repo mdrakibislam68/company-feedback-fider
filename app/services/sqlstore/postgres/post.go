@@ -9,6 +9,7 @@ import (
 
 	"github.com/pemistahl/lingua-go"
 
+	"github.com/getfider/fider/app"
 	"github.com/getfider/fider/app/models/entity"
 	"github.com/getfider/fider/app/models/enum"
 	"github.com/getfider/fider/app/models/query"
@@ -21,6 +22,7 @@ import (
 	"github.com/getfider/fider/app/models/cmd"
 	"github.com/getfider/fider/app/pkg/dbx"
 	"github.com/getfider/fider/app/pkg/errors"
+	"github.com/getfider/fider/app/pkg/rand"
 	"github.com/getfider/fider/app/services/sqlstore/dbEntities"
 )
 
@@ -49,6 +51,7 @@ var (
 															AND posts.tenant_id = comments.tenant_id
 															WHERE posts.tenant_id = $1
 															AND comments.deleted_at IS NULL
+															%s
 															GROUP BY post_id
 													),
 													agg_votes AS (
@@ -97,7 +100,9 @@ var (
 																d.status AS original_status,
 																COALESCE(agg_t.tags, ARRAY[]::text[]) AS tags,
 																COALESCE(%s, false) AS has_voted,
-																p.is_approved
+																p.is_approved,
+																p.is_private,
+																p.is_anonymous
 													FROM posts p
 													INNER JOIN users u
 													ON u.id = p.user_id
@@ -228,7 +233,19 @@ func countPostPerStatus(ctx context.Context, q *query.CountPostPerStatus) error 
 
 		q.Result = make(map[enum.PostStatus]int)
 		stats := []*dbStatusCount{}
-		err := trx.Select(&stats, "SELECT status, COUNT(*) AS count FROM posts WHERE tenant_id = $1 GROUP BY status", tenant.ID)
+
+		visibilityFilter := buildPostPrivacyFilter(user, "")
+		approvalFilter := ""
+		if user != nil && user.IsCollaborator() {
+			approvalFilter = ""
+		} else if user != nil {
+			approvalFilter = fmt.Sprintf(" AND (p.is_approved = true OR p.user_id = %d)", user.ID)
+		} else {
+			approvalFilter = " AND p.is_approved = true"
+		}
+
+		sql := fmt.Sprintf("SELECT p.status, COUNT(*) AS count FROM posts p WHERE p.tenant_id = $1 AND p.status != %d%s%s GROUP BY p.status", int(enum.PostDeleted), visibilityFilter, approvalFilter)
+		err := trx.Select(&stats, sql, tenant.ID)
 		if err != nil {
 			return errors.Wrap(err, "failed to count posts per status")
 		}
@@ -240,29 +257,61 @@ func countPostPerStatus(ctx context.Context, q *query.CountPostPerStatus) error 
 	})
 }
 
+func makePrivateSlug(base string) string {
+	suffix := "-" + strings.ToLower(rand.String(6))
+	maxBase := 100 - len(suffix)
+	if len(base) > maxBase {
+		base = strings.TrimRight(base[:maxBase], "-")
+	}
+	if base == "" {
+		base = "private"
+	}
+	return base + suffix
+}
+
 func addNewPost(ctx context.Context, c *cmd.AddNewPost) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
-		isApproved := !tenant.IsModerationEnabled || !user.RequiresModeration()
+		actor, err := resolveActor(trx, tenant, user)
+		if err != nil {
+			return err
+		}
+		isGuest := user == nil
+		isAnonymous := c.IsAnonymous || isGuest
+		isApproved := !tenant.IsModerationEnabled || (!isGuest && !actor.RequiresModeration())
 		var id int
 		// Detect language using lingua-go
 		lang := detectPostLanguage(c.Title, c.Description)
+		postSlug := slug.Make(c.Title)
+		if c.IsPrivate {
+			postSlug = makePrivateSlug(postSlug)
+		}
 
-		err := trx.Get(&id,
-			`INSERT INTO posts (title, slug, number, description, tenant_id, user_id, created_at, status, is_approved, language, approved_at)
-			 VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM posts p WHERE p.tenant_id = $4), $3, $4, $5, $6, 0, $7, $8, CASE WHEN $7 THEN NOW() END)
-			 RETURNING id`, c.Title, slug.Make(c.Title), c.Description, tenant.ID, user.ID, time.Now(), isApproved, lang)
+		err = trx.Get(&id,
+			`INSERT INTO posts (title, slug, number, description, tenant_id, user_id, created_at, status, is_approved, language, approved_at, is_private, is_anonymous)
+			 VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM posts p WHERE p.tenant_id = $4), $3, $4, $5, $6, 0, $7, $8, CASE WHEN $7 THEN NOW() END, $9, $10)
+			 RETURNING id`, c.Title, postSlug, c.Description, tenant.ID, actor.ID, time.Now(), isApproved, lang, c.IsPrivate, isAnonymous)
 		if err != nil {
 			return errors.Wrap(err, "failed add new post")
 		}
 
+		// Read back with actor in context so private/pending guest posts can be retrieved for c.Result
+		readCtx := ctx
+		if isGuest {
+			readCtx = context.WithValue(ctx, app.UserCtxKey, actor)
+		}
 		q := &query.GetPostByID{PostID: id}
-		if err := getPostByID(ctx, q); err != nil {
+		if err := getPostByID(readCtx, q); err != nil {
 			return err
+		}
+		if isGuest && q.Result != nil {
+			q.Result.IsMine = false
 		}
 		c.Result = q.Result
 
-		if err := internalAddSubscriber(trx, q.Result, tenant, user, false); err != nil {
-			return err
+		if !isGuest {
+			if err := internalAddSubscriber(trx, q.Result, tenant, actor, false); err != nil {
+				return err
+			}
 		}
 
 		return nil
@@ -275,8 +324,16 @@ func updatePost(ctx context.Context, c *cmd.UpdatePost) error {
 		lang := detectPostLanguage(c.Title, c.Description)
 		// An edit by a user who requires moderation goes back to the moderation queue
 		keepApproval := !tenant.IsModerationEnabled || !user.RequiresModeration()
+		postSlug := slug.Make(c.Title)
+		if c.Post.IsPrivate {
+			if c.Title == c.Post.Title && c.Post.Slug != "" {
+				postSlug = c.Post.Slug
+			} else {
+				postSlug = makePrivateSlug(postSlug)
+			}
+		}
 		_, err := trx.Execute(`UPDATE posts SET title = $1, slug = $2, description = $3, language = $4, is_approved = is_approved AND $7
-								 WHERE id = $5 AND tenant_id = $6`, c.Title, slug.Make(c.Title), c.Description, lang, c.Post.ID, tenant.ID, keepApproval)
+								 WHERE id = $5 AND tenant_id = $6`, c.Title, postSlug, c.Description, lang, c.Post.ID, tenant.ID, keepApproval)
 
 		if err != nil {
 			return errors.Wrap(err, "failed update post")
@@ -371,7 +428,7 @@ func preprocessSearchQuery(query string) string {
 
 func findSimilarPosts(ctx context.Context, q *query.FindSimilarPosts) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
-		innerQuery := buildPostQuery(user, "p.tenant_id = $1 AND p.status = ANY($2)", "")
+		innerQuery := buildPostQuery(user, "p.tenant_id = $1 AND p.status = ANY($2)", "", "public")
 
 		filteredQuery := preprocessSearchQuery(q.Query)
 
@@ -425,7 +482,7 @@ func findSimilarPosts(ctx context.Context, q *query.FindSimilarPosts) error {
 
 func searchPosts(ctx context.Context, q *query.SearchPosts) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
-		innerQuery := buildPostQuery(user, "p.tenant_id = $1 AND p.status = ANY($2)", q.ModerationFilter)
+		innerQuery := buildPostQuery(user, "p.tenant_id = $1 AND p.status = ANY($2)", q.ModerationFilter, q.VisibilityFilter)
 
 		if q.Tags == nil {
 			q.Tags = []string{}
@@ -542,10 +599,35 @@ func querySinglePost(ctx context.Context, trx *dbx.Trx, query string, args ...an
 	return post.ToModel(ctx), nil
 }
 
-func buildPostQuery(user *entity.User, filter string, moderationFilter string) string {
+func buildPostPrivacyFilter(user *entity.User, visibilityFilter string) string {
+	if user != nil && user.IsCollaborator() {
+		switch visibilityFilter {
+		case "private":
+			return " AND p.is_private = true"
+		case "public":
+			return " AND p.is_private = false"
+		default:
+			return ""
+		}
+	} else if user != nil {
+		switch visibilityFilter {
+		case "private":
+			return fmt.Sprintf(" AND p.is_private = true AND p.user_id = %d", user.ID)
+		case "public":
+			return " AND p.is_private = false"
+		default:
+			return fmt.Sprintf(" AND (p.is_private = false OR p.user_id = %d)", user.ID)
+		}
+	}
+	return " AND p.is_private = false"
+}
+
+func buildPostQuery(user *entity.User, filter string, moderationFilter string, visibilityFilter string) string {
 	tagCondition := `AND tags.is_public = true`
+	commentCondition := `AND comments.is_internal = false`
 	if user != nil && user.IsCollaborator() {
 		tagCondition = ``
+		commentCondition = ``
 	}
 	hasVotedSubQuery := "null"
 	if user != nil {
@@ -574,16 +656,19 @@ func buildPostQuery(user *entity.User, filter string, moderationFilter string) s
 		approvalFilter = " AND p.is_approved = true"
 	}
 
-	combinedFilter := filter + approvalFilter
-	return fmt.Sprintf(sqlSelectPostsWhere, tagCondition, hasVotedSubQuery, combinedFilter)
+	privacyFilter := buildPostPrivacyFilter(user, visibilityFilter)
+	combinedFilter := filter + approvalFilter + privacyFilter
+	return fmt.Sprintf(sqlSelectPostsWhere, tagCondition, commentCondition, hasVotedSubQuery, combinedFilter)
 }
 
 // buildSinglePostQuery is used for fetching individual posts (by ID, slug, or number)
 // Collaborators can view any post for moderation purposes
 func buildSinglePostQuery(user *entity.User, filter string) string {
 	tagCondition := `AND tags.is_public = true`
+	commentCondition := `AND comments.is_internal = false`
 	if user != nil && user.IsCollaborator() {
 		tagCondition = ``
+		commentCondition = ``
 	}
 	hasVotedSubQuery := "null"
 	if user != nil {
@@ -603,6 +688,7 @@ func buildSinglePostQuery(user *entity.User, filter string) string {
 		approvalFilter = " AND p.is_approved = true"
 	}
 
-	combinedFilter := filter + approvalFilter
-	return fmt.Sprintf(sqlSelectPostsWhere, tagCondition, hasVotedSubQuery, combinedFilter)
+	privacyFilter := buildPostPrivacyFilter(user, "")
+	combinedFilter := filter + approvalFilter + privacyFilter
+	return fmt.Sprintf(sqlSelectPostsWhere, tagCondition, commentCondition, hasVotedSubQuery, combinedFilter)
 }

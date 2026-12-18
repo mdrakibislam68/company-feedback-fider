@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/getfider/fider/app"
 	"github.com/getfider/fider/app/models/entity"
 	"github.com/getfider/fider/app/models/enum"
 	"github.com/getfider/fider/app/pkg/dbx"
@@ -34,9 +35,25 @@ type Post struct {
 	OriginalStatus dbx.NullInt    `db:"original_status"`
 	Tags           pq.StringArray `db:"tags"`
 	IsApproved     bool           `db:"is_approved"`
+	IsPrivate      bool           `db:"is_private"`
+	IsAnonymous    bool           `db:"is_anonymous"`
 }
 
 func (i *Post) ToModel(ctx context.Context) *entity.Post {
+	rawUser := i.User.ToModel(ctx)
+	authorID := 0
+	if rawUser != nil {
+		authorID = rawUser.ID
+	}
+
+	viewer, _ := ctx.Value(app.UserCtxKey).(*entity.User)
+	isMine := viewer != nil && authorID > 0 && viewer.ID == authorID
+
+	displayUser := rawUser
+	if i.IsAnonymous {
+		displayUser = entity.AnonymousUser(buildAvatarURL(ctx, enum.AvatarTypeLetter, 0, "Anonymous", ""))
+	}
+
 	post := &entity.Post{
 		ID:            i.ID,
 		Number:        i.Number,
@@ -44,13 +61,17 @@ func (i *Post) ToModel(ctx context.Context) *entity.Post {
 		Slug:          i.Slug,
 		Description:   i.Description,
 		CreatedAt:     i.CreatedAt,
-		User:          i.User.ToModel(ctx),
+		User:          displayUser,
+		AuthorID:      authorID,
 		HasVoted:      i.HasVoted,
 		VotesCount:    i.VotesCount,
 		CommentsCount: i.CommentsCount,
 		Status:        enum.PostStatus(i.Status),
 		Tags:          i.Tags,
 		IsApproved:    i.IsApproved,
+		IsPrivate:     i.IsPrivate,
+		IsAnonymous:   i.IsAnonymous,
+		IsMine:        isMine,
 	}
 
 	if i.Response.Valid {

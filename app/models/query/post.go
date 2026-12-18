@@ -45,6 +45,7 @@ type SearchPosts struct {
 	NoTagsOnly       bool
 	MyPostsOnly      bool
 	ModerationFilter string // "pending", "approved", or empty (all)
+	VisibilityFilter string // "private", "public", or empty (all visible)
 
 	Result []*entity.Post
 }

@@ -19,6 +19,13 @@ import (
 
 func setAttachments(ctx context.Context, c *cmd.SetAttachments) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
+		if len(c.Attachments) == 0 {
+			return nil
+		}
+		actor, err := resolveActor(trx, tenant, user)
+		if err != nil {
+			return err
+		}
 		postID := c.Post.ID
 		var commentID sql.NullInt64
 		if c.Comment != nil {
@@ -48,7 +55,7 @@ func setAttachments(ctx context.Context, c *cmd.SetAttachments) error {
 						AND (comment_id = $8 OR ($8 IS NULL AND comment_id IS NULL))
 						AND attachment_bkey = $9
 					)
-				`, tenant.ID, postID, commentID, user.ID, attachment.BlobKey,
+				`, tenant.ID, postID, commentID, actor.ID, attachment.BlobKey,
 					tenant.ID, postID, commentID, attachment.BlobKey); err != nil {
 					return errors.Wrap(err, "failed to insert attachment")
 				}

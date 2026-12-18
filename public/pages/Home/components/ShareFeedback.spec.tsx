@@ -1,7 +1,7 @@
 import React from "react"
-import { screen, fireEvent, render } from "@testing-library/react"
+import { screen, fireEvent, render, waitFor } from "@testing-library/react"
 import { setupModalRoot } from "@fider/services/testing"
-import { Fider, FiderContext } from "@fider/services"
+import { Fider, FiderContext, http } from "@fider/services"
 import { ShareFeedback } from "./ShareFeedback"
 
 const signedIn = Fider.initialize({
@@ -57,5 +57,77 @@ describe("<ShareFeedback /> signed out", () => {
     renderWithTitle("深色模式", signedOut())
     expect(signIn()).not.toHaveAttribute("inert")
     expect(hint()).toBeNull()
+  })
+})
+
+describe("<ShareFeedback /> private & anonymous toggles", () => {
+  test("passes isPrivate and isAnonymous flags to createPost API", async () => {
+    const authed = Fider.initialize({
+      settings: { environment: "development", oauth: [] },
+      tenant: { allowedSchemes: "" },
+      user: { name: "Jon Snow" },
+    })
+    const spy = jest.spyOn(http, "post").mockResolvedValue({
+      ok: true,
+      data: { id: 1, number: 1, title: "Confidential concern", slug: "confidential-concern-a1b2c3", isApproved: true, isPrivate: true, isAnonymous: true },
+    })
+
+    renderWithTitle("Confidential concern", authed)
+    const checkboxes = screen.getAllByRole("checkbox")
+    expect(checkboxes.length).toBe(2)
+
+    fireEvent.click(checkboxes[0]) // Private post
+    fireEvent.click(checkboxes[1]) // Post anonymously
+    const btn = submitButton()
+    expect(btn).not.toBeNull()
+    if (btn) {
+      fireEvent.click(btn)
+    }
+
+    await waitFor(() => {
+      expect(spy).toHaveBeenCalledWith("/api/v1/posts", {
+        title: "Confidential concern",
+        description: "",
+        attachments: [],
+        tags: [],
+        isPrivate: true,
+        isAnonymous: true,
+      })
+    })
+    spy.mockRestore()
+  })
+
+  test("signed-out guest can submit privately without signing in", async () => {
+    const signedOut = Fider.initialize({
+      settings: { environment: "development", oauth: [] },
+      tenant: { allowedSchemes: "", isEmailAuthAllowed: true },
+    })
+    const spy = jest.spyOn(http, "post").mockResolvedValue({
+      ok: true,
+      data: { id: 2, number: 2, title: "Guest private report", slug: "guest-private-report-xyz123", isApproved: true, isPrivate: true, isAnonymous: true },
+    })
+
+    renderWithTitle("Guest private report", signedOut)
+    const checkboxes = screen.getAllByRole("checkbox")
+    fireEvent.click(checkboxes[0]) // Private post (anonymous is already checked & locked for guests)
+
+    const guestSubmit = document.querySelector(".c-share-feedback-guest-submit")
+    expect(guestSubmit).not.toBeNull()
+    expect(guestSubmit).toBeEnabled()
+    if (guestSubmit) {
+      fireEvent.click(guestSubmit)
+    }
+
+    await waitFor(() => {
+      expect(spy).toHaveBeenCalledWith("/api/v1/posts", {
+        title: "Guest private report",
+        description: "",
+        attachments: [],
+        tags: [],
+        isPrivate: true,
+        isAnonymous: true,
+      })
+    })
+    spy.mockRestore()
   })
 })

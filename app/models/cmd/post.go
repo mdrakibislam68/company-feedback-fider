@@ -8,6 +8,8 @@ import (
 type AddNewPost struct {
 	Title       string
 	Description string
+	IsPrivate   bool
+	IsAnonymous bool
 
 	Result *entity.Post
 }

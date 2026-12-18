@@ -52,7 +52,7 @@ export const ShowComment = (props: ShowCommentProps) => {
 
   const canEditComment = (): boolean => {
     if (fider.session.isAuthenticated) {
-      return fider.session.user.isCollaborator || props.comment.user.id === fider.session.user.id
+      return fider.session.user.isCollaborator || !!props.comment.isMine || props.comment.user.id === fider.session.user.id
     }
     return false
   }
@@ -186,16 +186,32 @@ export const ShowComment = (props: ShowCommentProps) => {
     "c-comment__content--highlighted": props.highlighted,
   })
 
+  const cardClassList = classSet({
+    "c-comment__card": true,
+    "c-comment__card--internal": !!comment.isInternal,
+  })
+
   return (
     <div id={`comment-${comment.id}`} className="c-comment">
       {modal()}
       <HStack spacing={4} align="start">
         <Avatar user={comment.user} size="large" />
-        <div ref={node} className={`c-comment__card ${classList}`}>
+        <div ref={node} className={`${cardClassList} ${classList}`}>
           <div className="mb-1">
             <HStack justify="between">
               <HStack spacing={0} className="flex-wrap gap-2">
-                <UserName user={comment.user} /> <span className="text-sm text-gray-400">•</span>
+                <UserName user={comment.user} />
+                {comment.isAnonymous && comment.isMine && (
+                  <span className="text-xs text-gray-500">
+                    (<Trans id="post.anonymous.you">You</Trans>)
+                  </span>
+                )}
+                {comment.isInternal && (
+                  <span className="text-xs bg-yellow-100 text-yellow-800 px-2 py-0.5 rounded font-medium">
+                    <Trans id="showpost.comment.internal">Internal note</Trans>
+                  </span>
+                )}
+                <span className="text-sm text-gray-400">•</span>
                 <div className="text-xs">
                   <Moment locale={fider.currentLocale} date={comment.createdAt} /> {editedMetadata}
                 </div>
@@ -251,7 +267,7 @@ export const ShowComment = (props: ShowCommentProps) => {
                 {/* Moderation status banner for unapproved comments */}
                 {fider.session.tenant.isModerationEnabled && !comment.isApproved && (
                   <div className="mt-3">
-                    {fider.session.isAuthenticated && fider.session.user.id === comment.user.id && (
+                    {fider.session.isAuthenticated && (comment.isMine || fider.session.user.id === comment.user.id) && (
                       <div className="text-muted text-xs p-2 bg-yellow-50 rounded-md border-yellow-500">
                         <Trans id="showpost.moderation.comment.awaiting">Awaiting moderation.</Trans>
                       </div>

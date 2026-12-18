@@ -26,6 +26,8 @@ type CreateNewPost struct {
 	Description string             `json:"description"`
 	TagSlugs    []string           `json:"tags"`
 	Attachments []*dto.ImageUpload `json:"attachments"`
+	IsPrivate   bool               `json:"isPrivate"`
+	IsAnonymous bool               `json:"isAnonymous"`
 
 	Tags []*entity.Tag
 }
@@ -47,12 +49,9 @@ func (input *CreateNewPost) OnPreExecute(ctx context.Context) error {
 	return nil
 }
 
-// IsAuthorized returns true if current user is authorized to perform this action
+// IsAuthorized returns true if current user (or unauthenticated guest) is authorized to perform this action
 func (action *CreateNewPost) IsAuthorized(ctx context.Context, user *entity.User) bool {
-
-	if user == nil {
-		return false
-	} else if env.Config.PostCreationWithTagsEnabled && !user.IsCollaborator() {
+	if env.Config.PostCreationWithTagsEnabled && (user == nil || !user.IsCollaborator()) {
 		for _, tag := range action.Tags {
 			if !tag.IsPublic {
 				return false
@@ -78,7 +77,7 @@ func (action *CreateNewPost) Validate(ctx context.Context, user *entity.User) *v
 		result.AddFieldFailure("title", propertyMaxStringLen(ctx, "title", 100))
 	} else if env.Config.PostCreationWithTagsEnabled && len(action.TagSlugs) != len(action.Tags) {
 		result.AddFieldFailure("tags", propertyIsInvalid(ctx, "tags"))
-	} else {
+	} else if !action.IsPrivate {
 		err := bus.Dispatch(ctx, &query.GetPostBySlug{Slug: slug.Make(action.Title)})
 		if err != nil && errors.Cause(err) != app.ErrNotFound {
 			return validate.Error(err)
@@ -128,7 +127,7 @@ func (input *UpdatePost) IsAuthorized(ctx context.Context, user *entity.User) bo
 	}
 
 	timeAgo := time.Now().UTC().Sub(input.Post.CreatedAt)
-	return input.Post.User.ID == user.ID && timeAgo <= 1*time.Hour
+	return input.Post.EffectiveAuthorID() == user.ID && timeAgo <= 1*time.Hour
 }
 
 // Validate if current model is valid
@@ -144,17 +143,19 @@ func (action *UpdatePost) Validate(ctx context.Context, user *entity.User) *vali
 		result.AddFieldFailure("title", propertyMaxStringLen(ctx, "title", 100))
 	}
 
-	postBySlug := &query.GetPostBySlug{Slug: slug.Make(action.Title)}
-	err := bus.Dispatch(ctx, postBySlug)
-	if err != nil && errors.Cause(err) != app.ErrNotFound {
-		return validate.Error(err)
-	} else if err == nil && postBySlug.Result.ID != action.Post.ID {
-		result.AddFieldFailure("title", i18n.T(ctx, "validation.custom.duplicatetitle"))
+	if !action.Post.IsPrivate {
+		postBySlug := &query.GetPostBySlug{Slug: slug.Make(action.Title)}
+		err := bus.Dispatch(ctx, postBySlug)
+		if err != nil && errors.Cause(err) != app.ErrNotFound {
+			return validate.Error(err)
+		} else if err == nil && postBySlug.Result.ID != action.Post.ID {
+			result.AddFieldFailure("title", i18n.T(ctx, "validation.custom.duplicatetitle"))
+		}
 	}
 
 	if len(action.Attachments) > 0 {
 		getAttachments := &query.GetAttachments{Post: action.Post}
-		err = bus.Dispatch(ctx, getAttachments)
+		err := bus.Dispatch(ctx, getAttachments)
 		if err != nil {
 			return validate.Error(err)
 		}
@@ -211,11 +212,16 @@ type AddNewComment struct {
 	ParentID    *int               `json:"parentId"`
 	Content     string             `json:"content"`
 	Attachments []*dto.ImageUpload `json:"attachments"`
+	IsInternal  bool               `json:"isInternal"`
+	IsAnonymous bool               `json:"isAnonymous"`
 }
 
-// IsAuthorized returns true if current user is authorized to perform this action
+// IsAuthorized returns true if current user (or unauthenticated guest for public anonymous comments) is authorized
 func (action *AddNewComment) IsAuthorized(ctx context.Context, user *entity.User) bool {
-	return user != nil
+	if action.IsInternal && (user == nil || !user.IsCollaborator()) {
+		return false
+	}
+	return true
 }
 
 // Validate if current model is valid
@@ -240,7 +246,7 @@ func (action *AddNewComment) Validate(ctx context.Context, user *entity.User) *v
 	result.AddFieldFailure("attachments", messages...)
 
 	if action.ParentID != nil {
-		ok, err := isValidReplyParent(ctx, action.Number, *action.ParentID)
+		ok, err := isValidReplyParent(ctx, action.Number, *action.ParentID, action.IsInternal)
 		if err != nil {
 			return validate.Error(err)
 		}
@@ -253,8 +259,9 @@ func (action *AddNewComment) Validate(ctx context.Context, user *entity.User) *v
 }
 
 // isValidReplyParent checks the parent is a visible, approved, top-level comment on the same post.
+// Replies to an internal note must also be internal notes.
 // GetCommentByID is scoped to the current tenant, so parents from other tenants are never found.
-func isValidReplyParent(ctx context.Context, postNumber, parentID int) (bool, error) {
+func isValidReplyParent(ctx context.Context, postNumber, parentID int, isInternal bool) (bool, error) {
 	getPost := &query.GetPostByNumber{Number: postNumber}
 	if err := bus.Dispatch(ctx, getPost); err != nil {
 		if errors.Cause(err) == app.ErrNotFound {
@@ -272,6 +279,9 @@ func isValidReplyParent(ctx context.Context, postNumber, parentID int) (bool, er
 	}
 
 	parent := getParent.Result
+	if parent.IsInternal && !isInternal {
+		return false, nil
+	}
 	return parent.ParentID == nil && parent.IsApproved, nil
 }
 
@@ -314,6 +324,13 @@ func (action *SetResponse) Validate(ctx context.Context, user *entity.User) *val
 		}
 
 		if getOriginaPost.Result != nil {
+			getCurrentPost := &query.GetPostByNumber{Number: action.Number}
+			if currentErr := bus.Dispatch(ctx, getCurrentPost); currentErr == nil && getCurrentPost.Result != nil {
+				if getCurrentPost.Result.IsPrivate != getOriginaPost.Result.IsPrivate {
+					result.AddFieldFailure("originalNumber", i18n.T(ctx, "validation.custom.originalpostnotfound"))
+					return result
+				}
+			}
 			action.Original = getOriginaPost.Result
 		}
 	}
@@ -380,7 +397,7 @@ func (action *EditComment) IsAuthorized(ctx context.Context, user *entity.User) 
 
 	action.Post = postByNumber.Result
 	action.Comment = commentByID.Result
-	return user.ID == action.Comment.User.ID || user.IsCollaborator()
+	return user.ID == action.Comment.EffectiveAuthorID() || user.IsCollaborator()
 }
 
 // Validate if current model is valid
@@ -444,7 +461,7 @@ func (action *DeleteComment) IsAuthorized(ctx context.Context, user *entity.User
 		return false
 	}
 
-	return user.ID == commentByID.Result.User.ID || user.IsCollaborator()
+	return user.ID == commentByID.Result.EffectiveAuthorID() || user.IsCollaborator()
 }
 
 // Validate if current model is valid

@@ -64,12 +64,15 @@ func listPostVotes(ctx context.Context, q *query.ListPostVotes) error {
 		err := trx.Select(&votes, `
 		SELECT 
 			pv.created_at, 
-			u.id AS user_id,
-			u.name AS user_name,
-			`+emailColumn+` AS user_email,
-			u.avatar_type AS user_avatar_type,
-			u.avatar_bkey AS user_avatar_bkey
+			CASE WHEN p.is_anonymous AND pv.user_id = p.user_id THEN 0 ELSE u.id END AS user_id,
+			CASE WHEN p.is_anonymous AND pv.user_id = p.user_id THEN 'Anonymous' ELSE u.name END AS user_name,
+			CASE WHEN p.is_anonymous AND pv.user_id = p.user_id THEN '' ELSE `+emailColumn+` END AS user_email,
+			CASE WHEN p.is_anonymous AND pv.user_id = p.user_id THEN 1 ELSE u.avatar_type END AS user_avatar_type,
+			CASE WHEN p.is_anonymous AND pv.user_id = p.user_id THEN '' ELSE u.avatar_bkey END AS user_avatar_bkey
 		FROM post_votes pv
+		INNER JOIN posts p
+		ON p.id = pv.post_id
+		AND p.tenant_id = pv.tenant_id
 		INNER JOIN users u
 		ON u.id = pv.user_id
 		AND u.tenant_id = pv.tenant_id 

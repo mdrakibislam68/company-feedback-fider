@@ -242,6 +242,15 @@ func routes(r *web.Engine) *web.Engine {
 		publicApi.Get("/api/v1/posts/:number/votes", apiv1.ListVotes())
 	}
 
+	// Submissions allowed without signing in (automatically anonymous; still respects CheckTenantPrivacy & lock)
+	guestSubmitApi := r.Group()
+	{
+		guestSubmitApi.Use(middlewares.BlockLockedTenants())
+
+		guestSubmitApi.Post("/api/v1/posts", apiv1.CreatePost())
+		guestSubmitApi.Post("/api/v1/posts/:number/comments", apiv1.PostComment())
+	}
+
 	// Operations used to manage the content of a site
 	// Available to any authenticated user
 	membersApi := r.Group()
@@ -249,10 +258,8 @@ func routes(r *web.Engine) *web.Engine {
 		membersApi.Use(middlewares.IsAuthenticated())
 		membersApi.Use(middlewares.BlockLockedTenants())
 
-		membersApi.Post("/api/v1/posts", apiv1.CreatePost())
 		membersApi.Put("/api/v1/posts/:number", apiv1.UpdatePost())
 		membersApi.Post("/api/v1/posts/:number/comments/:id/reactions/:reaction", apiv1.ToggleReaction())
-		membersApi.Post("/api/v1/posts/:number/comments", apiv1.PostComment())
 		membersApi.Put("/api/v1/posts/:number/comments/:id", apiv1.UpdateComment())
 		membersApi.Delete("/api/v1/posts/:number/comments/:id", apiv1.DeleteComment())
 		membersApi.Post("/api/v1/posts/:number/votes", apiv1.AddVote())

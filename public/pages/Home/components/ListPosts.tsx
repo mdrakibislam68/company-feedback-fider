@@ -44,6 +44,16 @@ const ListPostItem = (props: {
         <HStack justify="between" align="start">
           <HStack spacing={2} align="start" className="w-full">
             <h3 className="c-posts-container__post-title text-break">{props.post.title}</h3>
+            {props.post.isPrivate && (
+              <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded flex-shrink-0">
+                <Trans id="post.private">private</Trans>
+              </span>
+            )}
+            {props.post.isAnonymous && (
+              <span className="text-xs bg-gray-200 text-gray-700 px-2 py-1 rounded flex-shrink-0">
+                <Trans id="post.anonymous">anonymous</Trans>
+              </span>
+            )}
             {isPending && (
               <span className="text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded flex-shrink-0">
                 <Trans id="post.pending">pending</Trans>
@@ -108,6 +118,7 @@ const MinimalListPostItem = (props: { post: Post; tags: Tag[]; onPostClick?: (po
           <a className="text-link" href={`/posts/${props.post.number}/${props.post.slug}`} onClick={handleClick}>
             {props.post.title}
           </a>
+          {props.post.isPrivate && <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">private</span>}
           {isPending && <span className="text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded">pending</span>}
         </HStack>
         {props.post.status !== "open" ? (

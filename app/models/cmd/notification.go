@@ -15,10 +15,11 @@ type MarkNotificationAsRead struct {
 }
 
 type AddNewNotification struct {
-	User   *entity.User
-	Title  string
-	Link   string
-	PostID int
+	User        *entity.User
+	Title       string
+	Link        string
+	PostID      int
+	IsAnonymous bool
 
 	Result *entity.Notification
 }

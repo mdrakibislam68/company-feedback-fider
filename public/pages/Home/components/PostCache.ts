@@ -6,6 +6,8 @@ export const CACHE_KEYS = {
   ATTACHMENT: "PostInput-Attachment",
   TAGS: "PostInput-Tags",
   POST_PENDING: "PostInput-PostPending",
+  IS_PRIVATE: "PostInput-IsPrivate",
+  IS_ANONYMOUS: "PostInput-IsAnonymous",
 } as const
 
 export const getCachedTitle = (): string => {
@@ -47,6 +49,22 @@ export const setPostPending = (value: boolean): void => {
 
 export const isPostPending = (): boolean => {
   return getCachedValue(CACHE_KEYS.POST_PENDING) === "true"
+}
+
+export const getCachedIsPrivate = (): boolean => {
+  return getCachedValue(CACHE_KEYS.IS_PRIVATE) === "true"
+}
+
+export const setCachedIsPrivate = (value: boolean): void => {
+  cache.local.set(CACHE_KEYS.IS_PRIVATE, value.toString())
+}
+
+export const getCachedIsAnonymous = (): boolean => {
+  return getCachedValue(CACHE_KEYS.IS_ANONYMOUS) === "true"
+}
+
+export const setCachedIsAnonymous = (value: boolean): void => {
+  cache.local.set(CACHE_KEYS.IS_ANONYMOUS, value.toString())
 }
 
 export const clearCache = () => {

@@ -92,7 +92,11 @@ func DeclinePostAndBlock() web.HandlerFunc {
 			return c.NotFound()
 		}
 
-		err = bus.Dispatch(c, &cmd.BlockUser{UserID: getPost.Result.User.ID})
+		if getPost.Result.IsAnonymous {
+			return c.BadRequest(web.Map{"error": "Cannot block the author of an anonymous post"})
+		}
+
+		err = bus.Dispatch(c, &cmd.BlockUser{UserID: getPost.Result.EffectiveAuthorID()})
 		if err != nil {
 			return c.Failure(err)
 		}
@@ -119,7 +123,11 @@ func DeclineCommentAndBlock() web.HandlerFunc {
 			return c.Failure(err)
 		}
 
-		err = bus.Dispatch(c, &cmd.BlockUser{UserID: getComment.Result.User.ID})
+		if getComment.Result.IsAnonymous {
+			return c.BadRequest(web.Map{"error": "Cannot block the author of an anonymous comment"})
+		}
+
+		err = bus.Dispatch(c, &cmd.BlockUser{UserID: getComment.Result.EffectiveAuthorID()})
 		if err != nil {
 			return c.Failure(err)
 		}
@@ -146,11 +154,15 @@ func ApprovePostAndVerify() web.HandlerFunc {
 			return c.Failure(err)
 		}
 
+		if getPost.Result.IsAnonymous {
+			return c.BadRequest(web.Map{"error": "Cannot verify the author of an anonymous post"})
+		}
+
 		if err := approvePost(c, postID); err != nil {
 			return c.Failure(err)
 		}
 
-		if err := bus.Dispatch(c, &cmd.TrustUser{UserID: getPost.Result.User.ID}); err != nil {
+		if err := bus.Dispatch(c, &cmd.TrustUser{UserID: getPost.Result.EffectiveAuthorID()}); err != nil {
 			return c.Failure(err)
 		}
 
@@ -171,11 +183,15 @@ func ApproveCommentAndVerify() web.HandlerFunc {
 			return c.Failure(err)
 		}
 
+		if getComment.Result.IsAnonymous {
+			return c.BadRequest(web.Map{"error": "Cannot verify the author of an anonymous comment"})
+		}
+
 		if err := approveComment(c, commentID); err != nil {
 			return c.Failure(err)
 		}
 
-		if err := bus.Dispatch(c, &cmd.TrustUser{UserID: getComment.Result.User.ID}); err != nil {
+		if err := bus.Dispatch(c, &cmd.TrustUser{UserID: getComment.Result.EffectiveAuthorID()}); err != nil {
 			return c.Failure(err)
 		}
 

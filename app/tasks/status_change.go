@@ -23,8 +23,13 @@ func NotifyAboutStatusChange(post *entity.Post, prevStatus enum.PostStatus) work
 			return nil
 		}
 
+		aud := everyone
+		if post.IsPrivate {
+			aud = staffAndAuthor(post.EffectiveAuthorID())
+		}
+
 		// Web notification
-		users, err := getActiveSubscribers(c, post, enum.NotificationChannelWeb, enum.NotificationEventChangeStatus)
+		users, err := getSubscribers(c, post, enum.NotificationChannelWeb, enum.NotificationEventChangeStatus, aud)
 		if err != nil {
 			return c.Failure(err)
 		}
@@ -47,7 +52,7 @@ func NotifyAboutStatusChange(post *entity.Post, prevStatus enum.PostStatus) work
 		}
 
 		// Email notification
-		users, err = getActiveSubscribers(c, post, enum.NotificationChannelEmail, enum.NotificationEventChangeStatus)
+		users, err = getSubscribers(c, post, enum.NotificationChannelEmail, enum.NotificationEventChangeStatus, aud)
 		if err != nil {
 			return c.Failure(err)
 		}
@@ -87,6 +92,11 @@ func NotifyAboutStatusChange(post *entity.Post, prevStatus enum.PostStatus) work
 			TemplateName: "change_status",
 			Props:        props,
 		})
+
+		// Skip webhooks for private posts to avoid leaking sensitive content
+		if post.IsPrivate {
+			return nil
+		}
 
 		webhookProps := webhook.Props{"post_old_status": prevStatus.Name()}
 		webhookProps.SetPost(post, "post", baseURL, true, true)

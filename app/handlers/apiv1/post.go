@@ -58,6 +58,7 @@ func SearchPosts() web.HandlerFunc {
 			View:             viewQueryParams,
 			Tags:             c.QueryParamAsArray("tags"),
 			ModerationFilter: c.QueryParam("moderation"),
+			VisibilityFilter: c.QueryParam("visibility"),
 		}
 		// API keys (staff only) may fetch every post, as there is no offset to page through them
 		searchPosts.SetLimitFromString(c.QueryParam("limit"), c.IsAuthenticatedByAPIKey())
@@ -106,9 +107,12 @@ func CreatePost() web.HandlerFunc {
 			return c.Failure(err)
 		}
 
+		isGuest := c.User() == nil
 		newPost := &cmd.AddNewPost{
 			Title:       action.Title,
 			Description: appendUnreferencedAttachments(action.Description, action.Attachments),
+			IsPrivate:   action.IsPrivate,
+			IsAnonymous: action.IsAnonymous || isGuest,
 		}
 		err := bus.Dispatch(c, newPost)
 		if err != nil {
@@ -116,8 +120,12 @@ func CreatePost() web.HandlerFunc {
 		}
 
 		setAttachments := &cmd.SetAttachments{Post: newPost.Result, Attachments: action.Attachments}
-		addVote := &cmd.AddVote{Post: newPost.Result, User: c.User()}
-		if err = bus.Dispatch(c, setAttachments, addVote); err != nil {
+		postSetupCmds := []bus.Msg{setAttachments}
+		// Skip auto-vote on anonymous or guest posts to prevent revealing the author as the first voter
+		if !newPost.Result.IsAnonymous && !isGuest {
+			postSetupCmds = append(postSetupCmds, &cmd.AddVote{Post: newPost.Result, User: c.User()})
+		}
+		if err = bus.Dispatch(c, postSetupCmds...); err != nil {
 			return c.Failure(err)
 		}
 
@@ -134,11 +142,13 @@ func CreatePost() web.HandlerFunc {
 
 		metrics.TotalPosts.Inc()
 		return c.Ok(web.Map{
-			"id":     newPost.Result.ID,
-			"number": newPost.Result.Number,
-			"title":  newPost.Result.Title,
-			"slug":       newPost.Result.Slug,
-			"isApproved": newPost.Result.IsApproved,
+			"id":          newPost.Result.ID,
+			"number":      newPost.Result.Number,
+			"title":       newPost.Result.Title,
+			"slug":        newPost.Result.Slug,
+			"isApproved":  newPost.Result.IsApproved,
+			"isPrivate":   newPost.Result.IsPrivate,
+			"isAnonymous": newPost.Result.IsAnonymous,
 		})
 	}
 }
@@ -365,10 +375,13 @@ func PostComment() web.HandlerFunc {
 			return c.Failure(err)
 		}
 
+		isGuest := c.User() == nil
 		addNewComment := &cmd.AddNewComment{
-			Post:     getPost.Result,
-			ParentID: action.ParentID,
-			Content:  action.Content,
+			Post:        getPost.Result,
+			ParentID:    action.ParentID,
+			Content:     action.Content,
+			IsInternal:  !isGuest && action.IsInternal,
+			IsAnonymous: action.IsAnonymous || isGuest,
 		}
 		if err := bus.Dispatch(c, addNewComment); err != nil {
 			return c.Failure(err)
@@ -497,20 +510,7 @@ func ToggleVote() web.HandlerFunc {
 			return c.NotFound()
 		}
 
-		listVotes := &query.ListPostVotes{PostID: getPost.Result.ID}
-		if err := bus.Dispatch(c, listVotes); err != nil {
-			return c.Failure(err)
-		}
-
-		hasVoted := false
-		for _, vote := range listVotes.Result {
-			if vote.User.ID == c.User().ID {
-				hasVoted = true
-				break
-			}
-		}
-
-		if hasVoted {
+		if getPost.Result.HasVoted {
 			err := bus.Dispatch(c, &cmd.RemoveVote{Post: getPost.Result, User: c.User()})
 			if err != nil {
 				return c.Failure(err)

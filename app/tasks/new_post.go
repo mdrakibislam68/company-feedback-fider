@@ -35,13 +35,13 @@ func NotifyAboutApprovedPost(post *entity.Post, approverID int) worker.Task {
 func notifyAboutNewPost(name string, post *entity.Post, skipUserID int) worker.Task {
 	return describe(name, func(c *worker.Context) error {
 		contentString := entity.CommentString(post.Description)
-		author := post.User
+		author := displayAuthor(post.User, post.IsAnonymous)
 
 		rules := recipientRules{
-			authorID:   author.ID,
+			authorID:   post.EffectiveAuthorID(),
 			mentions:   contentString.ParseMentions(),
 			general:    &enum.NotificationEventNewPost,
-			aud:        everyone,
+			aud:        audienceForPost(post),
 			skipUserID: skipUserID,
 		}
 		if len(rules.mentions) > 0 {
@@ -62,10 +62,10 @@ func notifyAboutNewPost(name string, post *entity.Post, skipUserID int) worker.T
 
 		link := fmt.Sprintf("/posts/%d/%s", post.Number, post.Slug)
 		mentionTitle := fmt.Sprintf("**%s** mentioned you in **%s**", markdown.Escape(author.Name), markdown.Escape(post.Title))
-		if err := addWebNotifications(c, onWeb.mention, mentionTitle, link, post.ID); err != nil {
+		if err := addWebNotifications(c, onWeb.mention, mentionTitle, link, post.ID, post.IsAnonymous); err != nil {
 			return c.Failure(err)
 		}
-		if err := addWebNotifications(c, onWeb.general, fmt.Sprintf("New post: **%s**", markdown.Escape(post.Title)), link, post.ID); err != nil {
+		if err := addWebNotifications(c, onWeb.general, fmt.Sprintf("New post: **%s**", markdown.Escape(post.Title)), link, post.ID, post.IsAnonymous); err != nil {
 			return c.Failure(err)
 		}
 		if err := logMentionNotifications(c, onWeb, byEmail, 0, post.ID); err != nil {
@@ -97,8 +97,8 @@ func notifyAboutNewPost(name string, post *entity.Post, skipUserID int) worker.T
 			})
 		}
 
-		// Webhook targets aren't moderation-aware, so wait until the post is approved
-		if !post.IsApproved {
+		// Webhook targets aren't moderation- or privacy-aware, so skip pending or private posts
+		if !post.IsApproved || post.IsPrivate {
 			return nil
 		}
 
@@ -139,12 +139,14 @@ func NotifyAboutUpdatedPost(post *entity.Post) worker.Task {
 			return c.Failure(err)
 		}
 
-		author := c.User()
+		editor := c.User()
+		isAnon := post.IsAnonymous && editor.ID == post.EffectiveAuthorID()
+		author := displayAuthor(editor, isAnon)
 		rules := recipientRules{
-			authorID:        author.ID,
+			authorID:        editor.ID,
 			mentions:        mentions,
 			alreadyNotified: mN.Result,
-			aud:             everyone,
+			aud:             audienceForPost(post),
 		}
 		onWeb, err := pickRecipients(c, post, enum.NotificationChannelWeb, rules)
 		if err != nil {
@@ -157,7 +159,7 @@ func NotifyAboutUpdatedPost(post *entity.Post) worker.Task {
 
 		title := fmt.Sprintf("**%s** mentioned you in **%s**", markdown.Escape(author.Name), markdown.Escape(post.Title))
 		link := fmt.Sprintf("/posts/%d/%s", post.Number, post.Slug)
-		if err := addWebNotifications(c, onWeb.mention, title, link, post.ID); err != nil {
+		if err := addWebNotifications(c, onWeb.mention, title, link, post.ID, isAnon); err != nil {
 			return c.Failure(err)
 		}
 		if err := logMentionNotifications(c, onWeb, byEmail, 0, post.ID); err != nil {

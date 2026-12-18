@@ -175,27 +175,31 @@ type dbModerationPost struct {
 	Description string           `db:"description"`
 	CreatedAt   time.Time        `db:"created_at"`
 	User        *dbEntities.User `db:"user"`
+	IsPrivate   bool             `db:"is_private"`
+	IsAnonymous bool             `db:"is_anonymous"`
 }
 
 type dbModerationComment struct {
-	ID         int              `db:"id"`
-	PostID     int              `db:"post_id"`
-	PostNumber int              `db:"post_number"`
-	PostSlug   string           `db:"post_slug"`
-	Content    string           `db:"content"`
-	CreatedAt  time.Time        `db:"created_at"`
-	User       *dbEntities.User `db:"user"`
-	PostTitle  string           `db:"post_title"`
+	ID          int              `db:"id"`
+	PostID      int              `db:"post_id"`
+	PostNumber  int              `db:"post_number"`
+	PostSlug    string           `db:"post_slug"`
+	Content     string           `db:"content"`
+	CreatedAt   time.Time        `db:"created_at"`
+	User        *dbEntities.User `db:"user"`
+	PostTitle   string           `db:"post_title"`
+	IsAnonymous bool             `db:"is_anonymous"`
 }
 
 func getModerationItems(ctx context.Context, q *query.GetModerationItems) error {
 	return using(ctx, func(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) error {
 		q.Result = make([]*query.ModerationItem, 0)
+		anonAvatarURL := buildAvatarURL(ctx, enum.AvatarTypeLetter, 0, "Anonymous", "")
 
 		var posts []*dbModerationPost
 
 		err := trx.Select(&posts, `
-			SELECT p.id, p.number, p.title, p.slug, p.description, p.created_at,
+			SELECT p.id, p.number, p.title, p.slug, p.description, p.created_at, p.is_private, p.is_anonymous,
 				u.id AS user_id,
 				u.name AS user_name,
 				u.email AS user_email,
@@ -212,26 +216,32 @@ func getModerationItems(ctx context.Context, q *query.GetModerationItems) error 
 		}
 
 		for _, post := range posts {
+			authorUser := post.User.ToModel(ctx)
+			if post.IsAnonymous {
+				authorUser = entity.AnonymousUser(anonAvatarURL)
+			}
 			userWithEmail := &entity.UserWithEmail{
-				User: post.User.ToModel(ctx),
+				User: authorUser,
 			}
 
 			q.Result = append(q.Result, &query.ModerationItem{
-				Type:       "post",
-				ID:         post.ID,
-				PostNumber: post.Number,
-				PostSlug:   post.Slug,
-				Title:      post.Title,
-				Content:    post.Description,
-				CreatedAt:  post.CreatedAt,
-				User:       userWithEmail,
+				Type:        "post",
+				ID:          post.ID,
+				PostNumber:  post.Number,
+				PostSlug:    post.Slug,
+				Title:       post.Title,
+				Content:     post.Description,
+				CreatedAt:   post.CreatedAt,
+				User:        userWithEmail,
+				IsPrivate:   post.IsPrivate,
+				IsAnonymous: post.IsAnonymous,
 			})
 		}
 
 		var comments []*dbModerationComment
 
 		err = trx.Select(&comments, `
-			SELECT c.id, c.post_id, p.number as post_number, p.slug as post_slug, c.content, c.created_at,
+			SELECT c.id, c.post_id, p.number as post_number, p.slug as post_slug, c.content, c.created_at, c.is_anonymous,
 					u.id AS user_id,
 					u.name AS user_name,
 					u.email AS user_email,
@@ -243,7 +253,7 @@ func getModerationItems(ctx context.Context, q *query.GetModerationItems) error 
 			FROM comments c
 			INNER JOIN users u ON u.id = c.user_id AND u.tenant_id = c.tenant_id
 			INNER JOIN posts p ON p.id = c.post_id AND p.tenant_id = c.tenant_id
-			WHERE c.tenant_id = $1 AND c.is_approved = false and p.status <> $2
+			WHERE c.tenant_id = $1 AND c.is_approved = false AND c.is_internal = false and p.status <> $2
 			AND c.deleted_at IS NULL
 			ORDER BY c.created_at DESC`, tenant.ID, enum.PostDeleted)
 		if err != nil {
@@ -251,20 +261,25 @@ func getModerationItems(ctx context.Context, q *query.GetModerationItems) error 
 		}
 
 		for _, comment := range comments {
+			authorUser := comment.User.ToModel(ctx)
+			if comment.IsAnonymous {
+				authorUser = entity.AnonymousUser(anonAvatarURL)
+			}
 			userWithEmail := &entity.UserWithEmail{
-				User: comment.User.ToModel(ctx),
+				User: authorUser,
 			}
 
 			q.Result = append(q.Result, &query.ModerationItem{
-				Type:       "comment",
-				ID:         comment.ID,
-				PostID:     comment.PostID,
-				PostNumber: comment.PostNumber,
-				PostSlug:   comment.PostSlug,
-				Content:    comment.Content,
-				CreatedAt:  comment.CreatedAt,
-				PostTitle:  comment.PostTitle,
-				User:       userWithEmail,
+				Type:        "comment",
+				ID:          comment.ID,
+				PostID:      comment.PostID,
+				PostNumber:  comment.PostNumber,
+				PostSlug:    comment.PostSlug,
+				Content:     comment.Content,
+				CreatedAt:   comment.CreatedAt,
+				PostTitle:   comment.PostTitle,
+				User:        userWithEmail,
+				IsAnonymous: comment.IsAnonymous,
 			})
 		}
 

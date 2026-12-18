@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/getfider/fider/app"
 	"github.com/getfider/fider/app/models/entity"
+	"github.com/getfider/fider/app/models/enum"
 	"github.com/getfider/fider/app/pkg/dbx"
 )
 
@@ -20,23 +22,48 @@ type Comment struct {
 	EditedBy       *User          `db:"edited_by"`
 	ReactionCounts dbx.NullString `db:"reaction_counts"`
 	IsApproved     bool           `db:"is_approved"`
+	IsInternal     bool           `db:"is_internal"`
+	IsAnonymous    bool           `db:"is_anonymous"`
 }
 
 func (c *Comment) ToModel(ctx context.Context) *entity.Comment {
+	rawUser := c.User.ToModel(ctx)
+	authorID := 0
+	if rawUser != nil {
+		authorID = rawUser.ID
+	}
+
+	viewer, _ := ctx.Value(app.UserCtxKey).(*entity.User)
+	isMine := viewer != nil && authorID > 0 && viewer.ID == authorID
+
+	anonAvatarURL := buildAvatarURL(ctx, enum.AvatarTypeLetter, 0, "Anonymous", "")
+	displayUser := rawUser
+	if c.IsAnonymous {
+		displayUser = entity.AnonymousUser(anonAvatarURL)
+	}
+
 	comment := &entity.Comment{
 		ID:          c.ID,
 		Content:     c.Content,
 		CreatedAt:   c.CreatedAt,
-		User:        c.User.ToModel(ctx),
+		User:        displayUser,
+		AuthorID:    authorID,
 		Attachments: c.Attachments,
 		IsApproved:  c.IsApproved,
+		IsInternal:  c.IsInternal,
+		IsAnonymous: c.IsAnonymous,
+		IsMine:      isMine,
 	}
 	if c.ParentID.Valid {
 		parentID := int(c.ParentID.Int64)
 		comment.ParentID = &parentID
 	}
 	if c.EditedAt.Valid {
-		comment.EditedBy = c.EditedBy.ToModel(ctx)
+		editedBy := c.EditedBy.ToModel(ctx)
+		if c.IsAnonymous && editedBy != nil && editedBy.ID == authorID {
+			editedBy = entity.AnonymousUser(anonAvatarURL)
+		}
+		comment.EditedBy = editedBy
 		comment.EditedAt = &c.EditedAt.Time
 	}
 

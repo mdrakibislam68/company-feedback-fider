@@ -36,6 +36,7 @@ export interface FilterState {
   myVotes: boolean
   myPosts: boolean
   noTags: boolean
+  privateOnly?: boolean
 }
 
 export class PostsContainer extends React.Component<PostsContainerProps, PostsContainerState> {
@@ -55,6 +56,7 @@ export class PostsContainer extends React.Component<PostsContainerProps, PostsCo
         myVotes: querystring.get("myvotes") === "true",
         myPosts: querystring.get("myposts") === "true",
         noTags: querystring.get("notags") === "true",
+        privateOnly: querystring.get("visibility") === "private",
       },
       limit: querystring.getNumber("limit"),
     }
@@ -70,6 +72,7 @@ export class PostsContainer extends React.Component<PostsContainerProps, PostsCo
           myvotes: this.state.filterState.myVotes ? "true" : undefined,
           myposts: this.state.filterState.myPosts ? "true" : undefined,
           notags: this.state.filterState.noTags ? "true" : undefined,
+          visibility: this.state.filterState.privateOnly ? "private" : undefined,
           query,
           view: this.state.view,
           limit: this.state.limit,
@@ -85,6 +88,7 @@ export class PostsContainer extends React.Component<PostsContainerProps, PostsCo
         this.state.filterState.myVotes,
         this.state.filterState.myPosts,
         this.state.filterState.noTags,
+        !!this.state.filterState.privateOnly,
         reset
       )
     })
@@ -100,6 +104,7 @@ export class PostsContainer extends React.Component<PostsContainerProps, PostsCo
     myVotes: boolean,
     myPosts: boolean,
     noTags: boolean,
+    privateOnly: boolean,
     reset: boolean
   ) {
     window.clearTimeout(this.timer)
@@ -115,7 +120,8 @@ export class PostsContainer extends React.Component<PostsContainerProps, PostsCo
         moderation = "pending"
       }
 
-      actions.searchPosts({ query, view: view, limit, tags, statuses: actualStatuses, myVotes, myPosts, noTags, moderation }).then((response) => {
+      const visibility = privateOnly ? "private" : undefined
+      actions.searchPosts({ query, view: view, limit, tags, statuses: actualStatuses, myVotes, myPosts, noTags, moderation, visibility }).then((response) => {
         if (response.ok && this.state.loading) {
           this.setState({ loading: false, posts: response.data })
         }

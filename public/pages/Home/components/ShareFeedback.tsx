@@ -17,9 +17,13 @@ import {
   clearCache,
   clearCachedDescription,
   getCachedDescription,
+  getCachedIsAnonymous,
+  getCachedIsPrivate,
   getCachedTags,
   getCachedTitle,
   setCachedDescription,
+  setCachedIsAnonymous,
+  setCachedIsPrivate,
   setCachedTags,
   setCachedTitle,
   setPostPending,
@@ -69,6 +73,9 @@ export const ShareFeedback: React.FC<ShareFeedbackProps> = (props) => {
     maxAttachments: 3,
   })
   const [tags, setTags] = useState(getTagsCachedValue())
+  const [isPrivate, setIsPrivate] = useState(getCachedIsPrivate())
+  const [isAnonymous, setIsAnonymous] = useState(getCachedIsAnonymous())
+  const [submittedPrivateNumber, setSubmittedPrivateNumber] = useState<number | undefined>(undefined)
   const [error, setError] = useState<Failure | undefined>(undefined)
   const [justVerified, setJustVerified] = useState(false)
   const titleRef = useRef<HTMLInputElement>()
@@ -183,16 +190,18 @@ export const ShareFeedback: React.FC<ShareFeedbackProps> = (props) => {
 
   const clearError = () => setError(undefined)
 
-  const finaliseFeedback = async () => {
+  const finaliseFeedback = async (asGuest = false) => {
     if (title) {
       const minDelay = new Promise((resolve) => setTimeout(resolve, 1000))
+      const submitAnonymous = asGuest || !isAuthenticated || isAnonymous
 
       const [result] = await Promise.all([
         actions.createPost(
           title,
           description,
           attachments,
-          tags.map((tag) => tag.slug)
+          tags.map((tag) => tag.slug),
+          { isPrivate, isAnonymous: submitAnonymous }
         ),
         minDelay,
       ])
@@ -201,8 +210,20 @@ export const ShareFeedback: React.FC<ShareFeedbackProps> = (props) => {
         clearError()
         clearCache()
         clearAttachments()
+        setTitle("")
+        setDescription("")
+        setIsPrivate(false)
+        setIsAnonymous(false)
+        if (asGuest && result.data.isPrivate) {
+          setSubmittedPrivateNumber(result.data.number)
+          return
+        }
         if (!result.data.isApproved) {
           cache.session.set("POST_CREATED_MODERATION", "true")
+          if (asGuest) {
+            setSubmittedPrivateNumber(result.data.number)
+            return
+          }
         } else {
           cache.session.set("POST_CREATED_SUCCESS", "true")
         }
@@ -289,33 +310,113 @@ export const ShareFeedback: React.FC<ShareFeedbackProps> = (props) => {
                   </div>
                 </div>
               )}
+              <div className="c-form-field mt-4">
+                <div className="flex flex-col gap-2">
+                  <label className="flex flex-items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isPrivate}
+                      disabled={fider.isReadOnly}
+                      onChange={(e) => {
+                        const checked = e.target.checked
+                        setIsPrivate(checked)
+                        setCachedIsPrivate(checked)
+                      }}
+                    />
+                    <span>
+                      <strong>
+                        <Trans id="newpost.modal.private.label">Private post</Trans>
+                      </strong>{" "}
+                      <span className="text-muted">
+                        <Trans id="newpost.modal.private.hint">— Only visible to you and staff/admins</Trans>
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex flex-items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!isAuthenticated || isAnonymous}
+                      disabled={fider.isReadOnly || !isAuthenticated}
+                      onChange={(e) => {
+                        const checked = e.target.checked
+                        setIsAnonymous(checked)
+                        setCachedIsAnonymous(checked)
+                      }}
+                    />
+                    <span>
+                      <strong>
+                        <Trans id="newpost.modal.anonymous.label">Post anonymously</Trans>
+                      </strong>{" "}
+                      <span className="text-muted">
+                        <Trans id="newpost.modal.anonymous.hint">— Your identity is hidden from everyone, including admins</Trans>
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
             </Form>
           </div>
         </div>
-        {/* For unauthenticated users, always show the sign-in control, locked until the title is long enough */}
-        {!isAuthenticated ? (
-          <div className="c-share-feedback__content">
-            <div
-              className={classSet({ "c-share-feedback-signin": true, "c-share-feedback-signin--locked": !isTitleLongEnough })}
-              {...(!isTitleLongEnough && { inert: "true" })}
+        {submittedPrivateNumber !== undefined ? (
+          <div className="c-share-feedback__content text-center">
+            <h2 className="text-title mb-2">
+              <Trans id="newpost.modal.guest.submitted.title">Thank you! Your submission has been received.</Trans>
+            </h2>
+            <p className="text-muted text-sm mb-4">
+              <Trans id="newpost.modal.guest.submitted.description">
+                Submission #{submittedPrivateNumber} was recorded anonymously with no email or account required. Only staff/admins can view private submissions.
+              </Trans>
+            </p>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setSubmittedPrivateNumber(undefined)
+                handleClose()
+              }}
             >
-              <h2 className="text-title text-center mb-4">
-                <Trans id="newpost.modal.submit">Submit your idea</Trans>
-              </h2>
-              <SignInControl
-                onSubmit={onSubmitFeedback}
-                onCodeVerified={onCodeVerified}
-                signInButtonText={i18n._({ id: "signin.message.email", message: "Continue with Email" })}
-                useEmail={true}
-                redirectTo={fider.settings.baseURL}
-              />
-            </div>
+              <Trans id="action.done">Done</Trans>
+            </Button>
           </div>
+        ) : !isAuthenticated ? (
+          <>
+            <div className="c-share-feedback__content">
+              <div className="flex flex-col flex-items-center gap-2">
+                <Button
+                  className="c-share-feedback-guest-submit"
+                  variant="primary"
+                  onClick={() => finaliseFeedback(true)}
+                  disabled={!isTitleLongEnough || fider.isReadOnly}
+                >
+                  <Trans id="newpost.modal.submit.anonymous">Submit Anonymously (No Sign-In)</Trans>
+                </Button>
+                <p className="text-xs text-muted text-center">
+                  <Trans id="newpost.modal.submit.anonymous.hint">No email or login required. Your submission is completely anonymous.</Trans>
+                </p>
+              </div>
+            </div>
+            <div className="c-share-feedback__content">
+              <div
+                className={classSet({ "c-share-feedback-signin": true, "c-share-feedback-signin--locked": !isTitleLongEnough })}
+                {...(!isTitleLongEnough && { inert: "true" })}
+              >
+                <h2 className="text-title text-center mb-4">
+                  <Trans id="newpost.modal.submit.signin.optional">Or sign in to receive updates</Trans>
+                </h2>
+                <SignInControl
+                  onSubmit={onSubmitFeedback}
+                  onCodeVerified={onCodeVerified}
+                  signInButtonText={i18n._({ id: "signin.message.email", message: "Continue with Email" })}
+                  useEmail={true}
+                  redirectTo={fider.settings.baseURL}
+                />
+              </div>
+            </div>
+          </>
         ) : (
           <div className="c-share-feedback__content">
             <div className="c-share-feedback-signin">
               <div className="flex justify-center">
-                <Button variant="primary" onClick={finaliseFeedback} disabled={!isTitleLongEnough}>
+                <Button variant="primary" onClick={() => finaliseFeedback(false)} disabled={!isTitleLongEnough}>
                   <Trans id="newpost.modal.submit">Submit your idea</Trans>
                 </Button>
               </div>

@@ -22,39 +22,39 @@ import (
 )
 
 // NotifyAboutNewComment sends a notification (web and email) to subscribers.
-// A pending comment only tells moderators it needs approval. A comment on a pending post only notifies staff.
+// A pending comment only tells moderators it needs approval. Internal notes and comments on pending posts only notify staff.
 func NotifyAboutNewComment(comment *entity.Comment, post *entity.Post) worker.Task {
 	if !comment.IsApproved {
 		return notifyAwaitingApproval("Notify about comment awaiting approval", func() awaitingApproval { return commentAwaitingApproval(comment, post) })
 	}
-	return notifyAboutNewComment("Notify about new comment", comment, post, audienceFor(post.IsApproved), 0)
+	return notifyAboutNewComment("Notify about new comment", comment, post, audienceForComment(comment, post), 0)
 }
 
 // NotifyAboutApprovedComment sends the notifications that were held back while the comment was pending,
-// to everyone but the moderator who approved it
+// to everyone who can see it except the moderator who approved it
 func NotifyAboutApprovedComment(comment *entity.Comment, post *entity.Post, approverID int) worker.Task {
-	return notifyAboutNewComment("Notify about approved comment", comment, post, everyone, approverID)
+	return notifyAboutNewComment("Notify about approved comment", comment, post, audienceForComment(comment, post), approverID)
 }
 
 func notifyAboutNewComment(name string, comment *entity.Comment, post *entity.Post, aud audience, skipUserID int) worker.Task {
 	return describe(name, func(c *worker.Context) error {
 		contentString := entity.CommentString(comment.Content)
-		author := comment.User
+		author := displayAuthor(comment.User, comment.IsAnonymous)
 
-		replyTo, err := getReplyTo(c, comment)
+		replyToID, err := getReplyToID(c, comment)
 		if err != nil {
 			return c.Failure(err)
 		}
 
 		rules := recipientRules{
-			authorID:   author.ID,
-			replyTo:    replyTo,
+			authorID:   comment.EffectiveAuthorID(),
+			replyToID:  replyToID,
 			mentions:   contentString.ParseMentions(),
 			general:    &enum.NotificationEventNewComment,
 			aud:        aud,
 			skipUserID: skipUserID,
 		}
-		if replyTo != nil || len(rules.mentions) > 0 {
+		if replyToID > 0 || len(rules.mentions) > 0 {
 			mN := &query.GetMentionNotifications{CommentID: comment.ID}
 			if err := bus.Dispatch(c, mN); err != nil {
 				return c.Failure(err)
@@ -80,7 +80,7 @@ func notifyAboutNewComment(name string, comment *entity.Comment, post *entity.Po
 			{onWeb.mention, fmt.Sprintf("**%s** mentioned you in **%s**", authorName, postTitle)},
 			{onWeb.general, fmt.Sprintf("**%s** left a comment on **%s**", authorName, postTitle)},
 		} {
-			if err := addWebNotifications(c, n.users, n.title, link, post.ID); err != nil {
+			if err := addWebNotifications(c, n.users, n.title, link, post.ID, comment.IsAnonymous); err != nil {
 				return c.Failure(err)
 			}
 		}
@@ -94,8 +94,8 @@ func notifyAboutNewComment(name string, comment *entity.Comment, post *entity.Po
 		sendEmailNotifications(c, author, post, toRecipients(byEmail.mention), content, "email.new_mention.text", "new_comment")
 		sendEmailNotifications(c, author, post, toRecipients(byEmail.general), content, "email.new_comment.text", "new_comment")
 
-		// Webhook targets aren't moderation-aware, so wait until the comment and its post are approved
-		if !comment.IsApproved || !post.IsApproved {
+		// Webhook targets aren't moderation- or privacy-aware, so skip pending, internal, or private content
+		if !comment.IsApproved || !post.IsApproved || comment.IsInternal || post.IsPrivate {
 			return nil
 		}
 
@@ -123,19 +123,19 @@ func notifyAboutNewComment(name string, comment *entity.Comment, post *entity.Po
 	})
 }
 
-// getReplyTo returns the author of the comment being replied to, or nil if it isn't a reply or the parent is gone
-func getReplyTo(ctx context.Context, comment *entity.Comment) (*entity.User, error) {
+// getReplyToID returns the real author ID of the comment being replied to, or 0 if it isn't a reply or the parent is gone
+func getReplyToID(ctx context.Context, comment *entity.Comment) (int, error) {
 	if comment.ParentID == nil {
-		return nil, nil
+		return 0, nil
 	}
 	q := &query.GetCommentByID{CommentID: *comment.ParentID}
 	if err := bus.Dispatch(ctx, q); err != nil {
 		if errors.Cause(err) == app.ErrNotFound {
-			return nil, nil
+			return 0, nil
 		}
-		return nil, err
+		return 0, err
 	}
-	return q.Result.User, nil
+	return q.Result.EffectiveAuthorID(), nil
 }
 
 func NotifyAboutUpdatedComment(post *entity.Post, comment *entity.Comment) worker.Task {
@@ -157,12 +157,14 @@ func NotifyAboutUpdatedComment(post *entity.Post, comment *entity.Comment) worke
 			return c.Failure(err)
 		}
 
-		author := c.User()
+		editor := c.User()
+		isAnon := comment.IsAnonymous && editor.ID == comment.EffectiveAuthorID()
+		author := displayAuthor(editor, isAnon)
 		rules := recipientRules{
-			authorID:        author.ID,
+			authorID:        editor.ID,
 			mentions:        mentions,
 			alreadyNotified: mN.Result,
-			aud:             audienceFor(post.IsApproved),
+			aud:             audienceForComment(comment, post),
 		}
 		onWeb, err := pickRecipients(c, post, enum.NotificationChannelWeb, rules)
 		if err != nil {
@@ -175,7 +177,7 @@ func NotifyAboutUpdatedComment(post *entity.Post, comment *entity.Comment) worke
 
 		title := fmt.Sprintf("**%s** mentioned you in **%s**", markdown.Escape(author.Name), markdown.Escape(post.Title))
 		link := fmt.Sprintf("/posts/%d/%s", post.Number, post.Slug)
-		if err := addWebNotifications(c, onWeb.mention, title, link, post.ID); err != nil {
+		if err := addWebNotifications(c, onWeb.mention, title, link, post.ID, isAnon); err != nil {
 			return c.Failure(err)
 		}
 		if err := logMentionNotifications(c, onWeb, byEmail, comment.ID, 0); err != nil {

@@ -18,6 +18,49 @@ import (
 	"github.com/getfider/fider/app/services/sqlstore/dbEntities"
 )
 
+const anonymousGuestEmail = "__anonymous_guest__"
+
+// getOrCreateGuestUser returns a dedicated per-tenant system user row used as the FK owner
+// for unauthenticated anonymous submissions. It is stored with UserDeleted status so it never
+// appears in member lists, mention autocomplete, subscriber lists, or sign-in queries.
+func getOrCreateGuestUser(trx *dbx.Trx, tenant *entity.Tenant) (*entity.User, error) {
+	var id int
+	err := trx.Scalar(&id,
+		"SELECT id FROM users WHERE tenant_id = $1 AND email = $2 AND status = $3 LIMIT 1",
+		tenant.ID, anonymousGuestEmail, enum.UserDeleted,
+	)
+	if err != nil && errors.Cause(err) != app.ErrNotFound {
+		return nil, errors.Wrap(err, "failed to look up anonymous guest user")
+	}
+
+	if errors.Cause(err) == app.ErrNotFound {
+		err = trx.Get(&id,
+			"INSERT INTO users (name, email, created_at, tenant_id, role, status, avatar_type, avatar_bkey, security_stamp) VALUES ($1, $2, $3, $4, $5, $6, $7, '', $8) RETURNING id",
+			"Anonymous", anonymousGuestEmail, time.Now(), tenant.ID, enum.RoleVisitor, enum.UserDeleted, enum.AvatarTypeLetter, generateSecurityStamp(),
+		)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to create anonymous guest user")
+		}
+	}
+
+	return &entity.User{
+		ID:         id,
+		Name:       "Anonymous",
+		Tenant:     tenant,
+		Role:       enum.RoleVisitor,
+		Status:     enum.UserDeleted,
+		AvatarType: enum.AvatarTypeLetter,
+	}, nil
+}
+
+// resolveActor returns the authenticated user when present, or the tenant's anonymous guest user for unauthenticated submissions.
+func resolveActor(trx *dbx.Trx, tenant *entity.Tenant, user *entity.User) (*entity.User, error) {
+	if user != nil {
+		return user, nil
+	}
+	return getOrCreateGuestUser(trx, tenant)
+}
+
 // generateSecurityStamp creates a new random security stamp for a user.
 // Rotating the stamp invalidates all existing sessions for that user.
 func generateSecurityStamp() string {

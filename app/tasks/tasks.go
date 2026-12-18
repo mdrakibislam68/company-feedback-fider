@@ -43,28 +43,54 @@ func getActiveSubscribers(ctx context.Context, post *entity.Post, channel enum.N
 }
 
 // audience controls who receives notifications about a post or comment.
-// Pending (unapproved) content must only reach staff, who can see it; everyone
-// else is notified once it is approved.
-type audience int
+// Pending (unapproved) content and internal notes must only reach staff.
+// Private posts only reach staff and the post's author.
+type audience struct {
+	staffOnly bool
+	authorID  int
+}
 
-const (
-	everyone audience = iota
-	staffOnly
+var (
+	everyone  = audience{}
+	staffOnly = audience{staffOnly: true}
 )
 
-func audienceFor(approved bool) audience {
-	if approved {
-		return everyone
+func staffAndAuthor(authorID int) audience {
+	return audience{staffOnly: true, authorID: authorID}
+}
+
+func audienceForPost(post *entity.Post) audience {
+	if !post.IsApproved {
+		return staffOnly
 	}
-	return staffOnly
+	if post.IsPrivate {
+		return staffAndAuthor(post.EffectiveAuthorID())
+	}
+	return everyone
+}
+
+func audienceForComment(comment *entity.Comment, post *entity.Post) audience {
+	if comment.IsInternal || !comment.IsApproved || !post.IsApproved {
+		return staffOnly
+	}
+	if post.IsPrivate {
+		return staffAndAuthor(post.EffectiveAuthorID())
+	}
+	return everyone
+}
+
+func displayAuthor(user *entity.User, isAnonymous bool) *entity.User {
+	if isAnonymous {
+		return entity.AnonymousUser("")
+	}
+	return user
 }
 
 func (a audience) includes(u *entity.User) bool {
-	switch a {
-	case staffOnly:
-		return u.IsCollaborator()
+	if !a.staffOnly {
+		return true
 	}
-	return true
+	return u.IsCollaborator() || (a.authorID > 0 && u.ID == a.authorID)
 }
 
 func getSubscribers(ctx context.Context, post *entity.Post, channel enum.NotificationChannel, event enum.NotificationEvent, aud audience) ([]*entity.User, error) {

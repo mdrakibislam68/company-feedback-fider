@@ -53,6 +53,19 @@ type UserProvider struct {
 	UID  string
 }
 
+// AnonymousUser returns a placeholder user representing an anonymous author
+func AnonymousUser(avatarURL string) *User {
+	return &User{
+		ID:         0,
+		Name:       "Anonymous",
+		Email:      "",
+		Role:       enum.RoleVisitor,
+		Status:     enum.UserActive,
+		AvatarType: enum.AvatarTypeLetter,
+		AvatarURL:  avatarURL,
+	}
+}
+
 // UserWithEmail is a wrapper around User that includes the email field when marshaling to JSON
 type UserWithEmail struct {
 	*User

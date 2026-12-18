@@ -68,7 +68,7 @@ const canEditPost = (user: CurrentUser, post: Post) => {
     return true
   }
 
-  return user.id === post.user.id && timeAgo(post.createdAt) <= oneHour
+  return (post.isMine || user.id === post.user.id) && timeAgo(post.createdAt) <= oneHour
 }
 
 const PostMetaInfo = ({ post, locale }: { post: Post; locale: string }) => (
@@ -77,12 +77,30 @@ const PostMetaInfo = ({ post, locale }: { post: Post; locale: string }) => (
       <Avatar user={post.user} size="small" />
       <span className="text-sm text-gray-600">
         <Trans id="showpost.postedby">Posted by</Trans> <UserName user={post.user} />
+        {post.isAnonymous && post.isMine && (
+          <span className="text-xs text-gray-500 ml-1">
+            (<Trans id="post.anonymous.you">You</Trans>)
+          </span>
+        )}
       </span>
     </HStack>
     <span className="text-sm text-gray-400">•</span>
     <Moment className="text-sm text-gray-600" locale={locale} date={post.createdAt} />
     <span className="text-sm text-gray-400">•</span>
     <ResponseLozenge status={post.status} response={post.response} size="xsmall" />
+    {post.isPrivate && (
+      <span
+        className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded"
+        data-tooltip={i18n._({ id: "post.private.tooltip", message: "Only visible to you and staff" })}
+      >
+        <Trans id="post.private">private</Trans>
+      </span>
+    )}
+    {post.isAnonymous && (
+      <span className="text-xs bg-gray-200 text-gray-700 px-2 py-1 rounded">
+        <Trans id="post.anonymous">anonymous</Trans>
+      </span>
+    )}
   </HStack>
 )
 
@@ -162,7 +180,8 @@ export const PostDetails: React.FC<PostDetailsProps> = (props) => {
 
   // Replies always go to the top-level comment; replying to a reply prefills an @mention of its author
   const startReply = (threadId: number, replyTo?: Comment) => {
-    const mentionsSomeoneElse = replyTo && !(Fider.session.isAuthenticated && replyTo.user.id === Fider.session.user.id)
+    const mentionsSomeoneElse =
+      replyTo && !replyTo.isAnonymous && !replyTo.isMine && !(Fider.session.isAuthenticated && replyTo.user.id === Fider.session.user.id)
     setReplyingTo({ threadId, mention: mentionsSomeoneElse ? `@[${replyTo.user.name}] ` : undefined, key: Date.now() })
   }
 
@@ -356,7 +375,7 @@ export const PostDetails: React.FC<PostDetailsProps> = (props) => {
         <Trans id="action.respond">Update Status</Trans>
       </Dropdown.ListItem>
     ),
-    Fider.session.tenant.isFeedEnabled && (
+    Fider.session.tenant.isFeedEnabled && !post.isPrivate && (
       <Dropdown.ListItem key="feed" icon={IconRSS} onClick={onActionSelected("feed")}>
         <Trans id="action.commentsfeed">Comment Feed</Trans>
       </Dropdown.ListItem>
@@ -590,6 +609,7 @@ export const PostDetails: React.FC<PostDetailsProps> = (props) => {
                           key={replyingTo.key}
                           post={post}
                           parentId={thread.id}
+                          forceInternal={!!thread.root?.isInternal}
                           initialValue={replyingTo.mention}
                           onCancel={() => setReplyingTo(undefined)}
                           onCommentAdded={() => {

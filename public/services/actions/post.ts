@@ -23,6 +23,7 @@ export interface SearchPostsParams {
   myPosts?: boolean
   statuses?: string[]
   moderation?: string
+  visibility?: string
 }
 
 export const searchPosts = async (params: SearchPostsParams): Promise<Result<Post[]>> => {
@@ -33,6 +34,7 @@ export const searchPosts = async (params: SearchPostsParams): Promise<Result<Pos
     view: params.view,
     limit: params.limit,
     moderation: params.moderation,
+    visibility: params.visibility,
   })
   if (params.myVotes) {
     qsParams += `&myvotes=true`
@@ -87,8 +89,27 @@ export const getTaggableUsers = async (userFilter: string): Promise<Result<UserN
   return http.get<UserNames[]>(`/api/v1/taggable-users${querystring.stringify({ query: userFilter })}`)
 }
 
-export const createComment = async (postNumber: number, content: string, attachments: ImageUpload[], parentId?: number): Promise<Result<{ id: number }>> => {
-  return http.post<{ id: number }>(`/api/v1/posts/${postNumber}/comments`, { content, attachments, parentId }).then(http.event("comment", "create"))
+export interface CreateCommentOptions {
+  isInternal?: boolean
+  isAnonymous?: boolean
+}
+
+export const createComment = async (
+  postNumber: number,
+  content: string,
+  attachments: ImageUpload[],
+  parentId?: number,
+  options?: CreateCommentOptions
+): Promise<Result<{ id: number }>> => {
+  return http
+    .post<{ id: number }>(`/api/v1/posts/${postNumber}/comments`, {
+      content,
+      attachments,
+      parentId,
+      isInternal: options?.isInternal || false,
+      isAnonymous: options?.isAnonymous || false,
+    })
+    .then(http.event("comment", "create"))
 }
 
 export const updateComment = async (postNumber: number, commentID: number, content: string, attachments: ImageUpload[]): Promise<Result> => {
@@ -128,10 +149,32 @@ interface CreatePostResponse {
   title: string
   slug: string
   isApproved: boolean
+  isPrivate?: boolean
+  isAnonymous?: boolean
 }
 
-export const createPost = async (title: string, description: string, attachments: ImageUpload[], tags: string[]): Promise<Result<CreatePostResponse>> => {
-  return http.post<CreatePostResponse>(`/api/v1/posts`, { title, description, attachments, tags }).then(http.event("post", "create"))
+export interface CreatePostOptions {
+  isPrivate?: boolean
+  isAnonymous?: boolean
+}
+
+export const createPost = async (
+  title: string,
+  description: string,
+  attachments: ImageUpload[],
+  tags: string[],
+  options?: CreatePostOptions
+): Promise<Result<CreatePostResponse>> => {
+  return http
+    .post<CreatePostResponse>(`/api/v1/posts`, {
+      title,
+      description,
+      attachments,
+      tags,
+      isPrivate: options?.isPrivate || false,
+      isAnonymous: options?.isAnonymous || false,
+    })
+    .then(http.event("post", "create"))
 }
 
 export const updatePost = async (

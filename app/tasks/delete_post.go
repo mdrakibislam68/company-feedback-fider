@@ -24,18 +24,20 @@ func NotifyAboutDeletedPost(post *entity.Post, deleteCommentAdded bool) worker.T
 		author := c.User()
 		title := fmt.Sprintf("**%s** deleted **%s**", markdown.Escape(author.Name), markdown.Escape(post.Title))
 
-		// Webhook
-		webhookProps := webhook.Props{}
-		webhookProps.SetPost(post, "post", baseURL, true, true)
-		webhookProps.SetUser(author, "author")
-		webhookProps.SetTenant(tenant, "tenant", baseURL, logoURL)
+		// Webhook (skip for private posts to avoid leaking sensitive content)
+		if !post.IsPrivate {
+			webhookProps := webhook.Props{}
+			webhookProps.SetPost(post, "post", baseURL, true, true)
+			webhookProps.SetUser(author, "author")
+			webhookProps.SetTenant(tenant, "tenant", baseURL, logoURL)
 
-		err := bus.Dispatch(c, &cmd.TriggerWebhooks{
-			Type:  enum.WebhookDeletePost,
-			Props: webhookProps,
-		})
-		if err != nil {
-			return c.Failure(err)
+			err := bus.Dispatch(c, &cmd.TriggerWebhooks{
+				Type:  enum.WebhookDeletePost,
+				Props: webhookProps,
+			})
+			if err != nil {
+				return c.Failure(err)
+			}
 		}
 
 		// If no comment was added, we can stop here
@@ -44,8 +46,13 @@ func NotifyAboutDeletedPost(post *entity.Post, deleteCommentAdded bool) worker.T
 			return nil
 		}
 
+		aud := everyone
+		if post.IsPrivate {
+			aud = staffAndAuthor(post.EffectiveAuthorID())
+		}
+
 		// Web notification
-		users, err := getActiveSubscribers(c, post, enum.NotificationChannelWeb, enum.NotificationEventChangeStatus)
+		users, err := getSubscribers(c, post, enum.NotificationChannelWeb, enum.NotificationEventChangeStatus, aud)
 		if err != nil {
 			return c.Failure(err)
 		}
@@ -64,7 +71,7 @@ func NotifyAboutDeletedPost(post *entity.Post, deleteCommentAdded bool) worker.T
 		}
 
 		// Email notification
-		users, err = getActiveSubscribers(c, post, enum.NotificationChannelEmail, enum.NotificationEventChangeStatus)
+		users, err = getSubscribers(c, post, enum.NotificationChannelEmail, enum.NotificationEventChangeStatus, aud)
 		if err != nil {
 			return c.Failure(err)
 		}
